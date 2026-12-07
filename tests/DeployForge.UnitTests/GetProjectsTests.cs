@@ -11,12 +11,15 @@ public class GetProjectsTests
     {
         // Arrange
         var repository = new FakeProjectRepository();
+        var ownerId = Guid.NewGuid();
 
         var firstProject = new Project(
+            ownerId,
             "DeployForge",
             "https://github.com/user/deployforge");
 
         var secondProject = new Project(
+            ownerId,
             "AnotherProject",
             "https://github.com/user/another-project");
 
@@ -26,7 +29,7 @@ public class GetProjectsTests
         var useCase = new GetProjects(repository);
 
         // Act
-        var projects = await useCase.ExecuteAsync();
+        var projects = await useCase.ExecuteAsync(ownerId);
 
         // Assert
         Assert.Equal(2, projects.Count);
@@ -46,10 +49,13 @@ public class GetProjectsTests
             return Task.CompletedTask;
         }
 
-        public Task<IReadOnlyList<Project>> GetAllAsync(
+        public Task<IReadOnlyList<Project>> GetAllByOwnerIdAsync(
+            Guid ownerId,
             CancellationToken cancellationToken = default)
         {
-            IReadOnlyList<Project> result = _projects.ToList();
+            IReadOnlyList<Project> result = _projects
+                .Where(project => project.OwnerId == ownerId)
+                .ToList();
             return Task.FromResult(result);
         }
 

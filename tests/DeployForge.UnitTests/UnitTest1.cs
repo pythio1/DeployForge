@@ -13,7 +13,7 @@ public class ProjectTests
         const string repositoryUrl = "https://github.com/user/repository";
 
         // Act
-        var project = new Project(name, repositoryUrl);
+        var project = new Project(Guid.NewGuid(), name, repositoryUrl);
 
         // Assert
         Assert.NotEqual(Guid.Empty, project.Id);
@@ -27,6 +27,7 @@ public class ProjectTests
     {
         // Act
         var project = new Project(
+            Guid.NewGuid(),
             "  My project  ",
             "  https://github.com/user/repository  ");
 
@@ -43,6 +44,7 @@ public class ProjectTests
         // Act & Assert
         Assert.Throws<ArgumentException>(() =>
             new Project(
+                Guid.NewGuid(),
                 " ",
                 "https://github.com/user/repository"));
     }
@@ -53,6 +55,7 @@ public class ProjectTests
         // Act & Assert
         Assert.Throws<ArgumentException>(() =>
             new Project(
+                Guid.NewGuid(),
                 "My project",
                 " "));
     }

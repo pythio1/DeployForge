@@ -6,11 +6,12 @@ public sealed class CreateProject(
     IProjectRepository projectRepository)
 {
     public async Task<Guid> ExecuteAsync(
+        Guid ownerId,
         string name,
         string repositoryUrl,
         CancellationToken cancellationToken = default)
     {
-        var project = new Project(name, repositoryUrl);
+        var project = new Project(ownerId, name, repositoryUrl);
 
         await projectRepository.AddAsync(project, cancellationToken);
 

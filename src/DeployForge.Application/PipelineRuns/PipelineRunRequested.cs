@@ -3,4 +3,5 @@ namespace DeployForge.Application.PipelineRuns;
 public sealed record PipelineRunRequested(
     Guid RunId,
     Guid PipelineId,
-    DateTimeOffset RequestedAt);
+    DateTimeOffset RequestedAt,
+    int Attempt = 0);

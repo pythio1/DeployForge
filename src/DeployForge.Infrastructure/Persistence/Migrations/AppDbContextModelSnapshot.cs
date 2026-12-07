@@ -51,11 +51,29 @@ namespace DeployForge.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("CancellationRequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("FailureMessage")
+                        .HasColumnType("text");
+
                     b.Property<DateTimeOffset?>("FinishedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("HeartbeatAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LeaseExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("LeaseId")
+                        .HasColumnType("uuid");
 
                     b.Property<Guid>("PipelineId")
                         .HasColumnType("uuid");
@@ -71,6 +89,37 @@ namespace DeployForge.Infrastructure.Persistence.Migrations
                     b.HasIndex("PipelineId");
 
                     b.ToTable("PipelineRuns");
+                });
+
+            modelBuilder.Entity("DeployForge.Domain.Entities.PipelineRunLog", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(64000)
+                        .HasColumnType("character varying(64000)");
+
+                    b.Property<Guid>("PipelineRunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("Sequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Stream")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PipelineRunId", "Sequence")
+                        .IsUnique();
+
+                    b.ToTable("PipelineRunLogs");
                 });
 
             modelBuilder.Entity("DeployForge.Domain.Entities.PipelineStep", b =>
@@ -101,6 +150,45 @@ namespace DeployForge.Infrastructure.Persistence.Migrations
                     b.ToTable("PipelineSteps");
                 });
 
+            modelBuilder.Entity("DeployForge.Domain.Entities.PipelineStepRun", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("ExitCode")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("Order")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("PipelineRunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PipelineStepId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PipelineRunId", "Order")
+                        .IsUnique();
+
+                    b.ToTable("PipelineStepRuns");
+                });
+
             modelBuilder.Entity("DeployForge.Domain.Entities.Project", b =>
                 {
                     b.Property<Guid>("Id")
@@ -114,11 +202,16 @@ namespace DeployForge.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("OwnerId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("RepositoryUrl")
                         .IsRequired()
                         .HasColumnType("text");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("OwnerId");
 
                     b.ToTable("Projects");
                 });
@@ -152,6 +245,71 @@ namespace DeployForge.Infrastructure.Persistence.Migrations
                     b.ToTable("RepositoryCredentials");
                 });
 
+            modelBuilder.Entity("DeployForge.Domain.Entities.User", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
+                    b.Property<string>("PasswordHash")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Email")
+                        .IsUnique();
+
+                    b.ToTable("Users");
+                });
+
+            modelBuilder.Entity("DeployForge.Infrastructure.Persistence.OutboxMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("ProcessedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProcessedAt", "NextAttemptAt");
+
+                    b.ToTable("OutboxMessages");
+                });
+
             modelBuilder.Entity("DeployForge.Domain.Entities.Pipeline", b =>
                 {
                     b.HasOne("DeployForge.Domain.Entities.Project", null)
@@ -170,6 +328,15 @@ namespace DeployForge.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("DeployForge.Domain.Entities.PipelineRunLog", b =>
+                {
+                    b.HasOne("DeployForge.Domain.Entities.PipelineRun", null)
+                        .WithMany()
+                        .HasForeignKey("PipelineRunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("DeployForge.Domain.Entities.PipelineStep", b =>
                 {
                     b.HasOne("DeployForge.Domain.Entities.Pipeline", null)
@@ -177,6 +344,23 @@ namespace DeployForge.Infrastructure.Persistence.Migrations
                         .HasForeignKey("PipelineId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("DeployForge.Domain.Entities.PipelineStepRun", b =>
+                {
+                    b.HasOne("DeployForge.Domain.Entities.PipelineRun", null)
+                        .WithMany("StepRuns")
+                        .HasForeignKey("PipelineRunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("DeployForge.Domain.Entities.Project", b =>
+                {
+                    b.HasOne("DeployForge.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("DeployForge.Domain.Entities.RepositoryCredential", b =>
@@ -191,6 +375,11 @@ namespace DeployForge.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("DeployForge.Domain.Entities.Pipeline", b =>
                 {
                     b.Navigation("Steps");
+                });
+
+            modelBuilder.Entity("DeployForge.Domain.Entities.PipelineRun", b =>
+                {
+                    b.Navigation("StepRuns");
                 });
 
             modelBuilder.Entity("DeployForge.Domain.Entities.Project", b =>

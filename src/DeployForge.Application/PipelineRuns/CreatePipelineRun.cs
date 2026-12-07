@@ -5,8 +5,7 @@ namespace DeployForge.Application.PipelineRuns;
 
 public sealed class CreatePipelineRun(
     IPipelineRepository pipelineRepository,
-    IPipelineRunRepository pipelineRunRepository,
-    IPipelineRunQueue pipelineRunQueue)
+    IPipelineRunRepository pipelineRunRepository)
 {
     public async Task<PipelineRun> ExecuteAsync(
         Guid pipelineId,
@@ -22,18 +21,15 @@ public sealed class CreatePipelineRun(
                 $"Pipeline with ID '{pipelineId}' was not found.");
         }
 
-        var pipelineRun = new PipelineRun(pipelineId);
-
-        await pipelineRunRepository.AddAsync(
-            pipelineRun,
-            cancellationToken);
+        var pipelineRun = new PipelineRun(pipelineId, pipeline.Steps);
 
         var message = new PipelineRunRequested(
             pipelineRun.Id,
             pipelineRun.PipelineId,
             DateTimeOffset.UtcNow);
 
-        await pipelineRunQueue.PublishAsync(
+        await pipelineRunRepository.AddWithOutboxAsync(
+            pipelineRun,
             message,
             cancellationToken);
 

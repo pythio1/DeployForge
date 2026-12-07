@@ -13,6 +13,7 @@ public class GetProjectByIdTests
         var repository = new FakeProjectRepository();
 
         var project = new Project(
+            Guid.NewGuid(),
             "DeployForge",
             "https://github.com/user/deployforge");
 
@@ -55,10 +56,13 @@ public class GetProjectByIdTests
             return Task.CompletedTask;
         }
 
-        public Task<IReadOnlyList<Project>> GetAllAsync(
+        public Task<IReadOnlyList<Project>> GetAllByOwnerIdAsync(
+            Guid ownerId,
             CancellationToken cancellationToken = default)
         {
-            IReadOnlyList<Project> result = _projects.ToList();
+            IReadOnlyList<Project> result = _projects
+                .Where(project => project.OwnerId == ownerId)
+                .ToList();
             return Task.FromResult(result);
         }
 

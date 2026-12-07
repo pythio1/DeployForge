@@ -1,5 +1,6 @@
 using DeployForge.Infrastructure.Persistence;
 using DeployForge.Application.PipelineRuns;
+using DeployForge.Domain.Entities;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
@@ -7,6 +8,11 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using System.IdentityModel.Tokens.Jwt;
+using System.Net.Http.Headers;
+using System.Security.Claims;
+using System.Text;
+using Microsoft.IdentityModel.Tokens;
 
 namespace DeployForge.IntegrationTests;
 
@@ -18,9 +24,15 @@ public sealed class CustomWebApplicationFactory
         Path.GetTempPath(),
         $"deployforge-integration-keys-{Environment.ProcessId}");
 
-    private const string TestConnectionString =
+    private const string DefaultTestConnectionString =
         "Host=localhost;Port=5432;Database=deployforge_test;" +
         "Username=deployforge;Password=dev_password";
+    private static string TestConnectionString =>
+        Environment.GetEnvironmentVariable(
+            "DEPLOYFORGE_TEST_CONNECTION_STRING") ??
+        DefaultTestConnectionString;
+    private const string TestJwtSigningKey =
+        "deployforge-integration-test-signing-key-2026-change-me";
 
     public CustomWebApplicationFactory()
     {
@@ -28,6 +40,12 @@ public sealed class CustomWebApplicationFactory
         Environment.SetEnvironmentVariable(
             "DEPLOYFORGE_DATAPROTECTION_KEYS_PATH",
             DataProtectionKeysPath);
+        Environment.SetEnvironmentVariable(
+            "ConnectionStrings__DefaultConnection",
+            TestConnectionString);
+        Environment.SetEnvironmentVariable("Jwt__SigningKey", TestJwtSigningKey);
+        Environment.SetEnvironmentVariable("Jwt__Issuer", "DeployForge.Tests");
+        Environment.SetEnvironmentVariable("Jwt__Audience", "DeployForge.Tests.Api");
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -42,7 +60,10 @@ public sealed class CustomWebApplicationFactory
                     ["ConnectionStrings:DefaultConnection"] =
                         TestConnectionString,
                     ["DEPLOYFORGE_DATAPROTECTION_KEYS_PATH"] =
-                        DataProtectionKeysPath
+                        DataProtectionKeysPath,
+                    ["Jwt:SigningKey"] = TestJwtSigningKey,
+                    ["Jwt:Issuer"] = "DeployForge.Tests",
+                    ["Jwt:Audience"] = "DeployForge.Tests.Api"
                 });
         });
 
@@ -57,9 +78,45 @@ public sealed class CustomWebApplicationFactory
         });
     }
 
+    public HttpClient CreateAuthenticatedClient()
+    {
+        var client = CreateClient();
+        var user = new User(
+            $"integration-{Guid.NewGuid():N}@deployforge.test",
+            "integration-test-password-hash");
+
+        using (var scope = Services.CreateScope())
+        {
+            var dbContext = scope.ServiceProvider
+                .GetRequiredService<AppDbContext>();
+            dbContext.Users.Add(user);
+            dbContext.SaveChanges();
+        }
+
+        var token = new JwtSecurityToken(
+            issuer: "DeployForge.Tests",
+            audience: "DeployForge.Tests.Api",
+            claims:
+            [
+                new Claim(
+                    ClaimTypes.NameIdentifier,
+                    user.Id.ToString())
+            ],
+            expires: DateTime.UtcNow.AddHours(1),
+            signingCredentials: new SigningCredentials(
+                new SymmetricSecurityKey(
+                    Encoding.UTF8.GetBytes(TestJwtSigningKey)),
+                SecurityAlgorithms.HmacSha256));
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue(
+                "Bearer",
+                new JwtSecurityTokenHandler().WriteToken(token));
+        return client;
+    }
+
     protected override IHost CreateHost(IHostBuilder builder)
     {
-        var host = builder.Build();
+        var host = base.CreateHost(builder);
 
         MigrationLock.Wait();
 
@@ -76,8 +133,6 @@ public sealed class CustomWebApplicationFactory
         {
             MigrationLock.Release();
         }
-
-        host.Start();
 
         return host;
     }

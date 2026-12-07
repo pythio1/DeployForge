@@ -12,7 +12,7 @@ public sealed class PipelinesApiTests
 
     public PipelinesApiTests(CustomWebApplicationFactory factory)
     {
-        _client = factory.CreateClient();
+        _client = factory.CreateAuthenticatedClient();
     }
 
     [Fact]

@@ -4,6 +4,8 @@ public sealed class Project
 {
     public Guid Id { get; private set; }
 
+    public Guid? OwnerId { get; private set; }
+
     public string Name { get; private set; } = string.Empty;
 
     public string RepositoryUrl { get; private set; } = string.Empty;
@@ -24,8 +26,11 @@ public sealed class Project
         RepositoryCredential = credential;
     }
 
-    public Project(string name, string repositoryUrl)
+    public Project(Guid ownerId, string name, string repositoryUrl)
     {
+        if (ownerId == Guid.Empty)
+            throw new ArgumentException("Owner ID is required.", nameof(ownerId));
+
         if (string.IsNullOrWhiteSpace(name))
             throw new ArgumentException(
                 "Project name is required.", nameof(name));
@@ -36,6 +41,7 @@ public sealed class Project
 
 
         Id = Guid.NewGuid();
+        OwnerId = ownerId;
         Name = name.Trim();
         RepositoryUrl = repositoryUrl.Trim();
         CreatedAt = DateTimeOffset.UtcNow;

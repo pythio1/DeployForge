@@ -47,6 +47,38 @@ public class DockerExecutionSecurityTests
             script.IndexOf("dotnet test", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void ExecutionOutput_ShouldExtractStepResultsAndHideMarkers()
+    {
+        var first = new PipelineStep("Build", 1, "dotnet build");
+        var second = new PipelineStep("Test", 2, "dotnet test");
+        var output = string.Join('\n',
+            $"\u001eDEPLOYFORGE_STEP_START:{first.Id}",
+            "build output",
+            $"\u001eDEPLOYFORGE_STEP_END:{first.Id}:0",
+            $"\u001eDEPLOYFORGE_STEP_START:{second.Id}",
+            "test output");
+
+        var parsed = DockerExecutionScriptBuilder.ParseExecutionOutput(
+            output,
+            [first, second],
+            overallExitCode: 1);
+
+        Assert.Equal("build output\ntest output", parsed.StandardOutput);
+        Assert.Collection(
+            parsed.Steps,
+            result =>
+            {
+                Assert.Equal(first.Id, result.PipelineStepId);
+                Assert.Equal(0, result.ExitCode);
+            },
+            result =>
+            {
+                Assert.Equal(second.Id, result.PipelineStepId);
+                Assert.Equal(1, result.ExitCode);
+            });
+    }
+
     private static DockerPipelineStepExecutor CreateExecutor()
     {
         return new DockerPipelineStepExecutor(

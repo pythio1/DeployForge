@@ -1,5 +1,6 @@
 
 using DeployForge.Application.Projects;
+using DeployForge.Api.Security;
 
 namespace DeployForge.Api.Endpoints;
 
@@ -9,17 +10,20 @@ public static class ProjectsEndpoints
         this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/projects")
-            .WithTags("Projects");
+            .WithTags("Projects")
+            .RequireAuthorization();
 
         // Создать проект
         group.MapPost("/", async (
             CreateProject command,
             CreateProjectRequest request,
+            HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
             try
             {
                 var id = await command.ExecuteAsync(
+                    httpContext.User.GetRequiredUserId(),
                     request.Name,
                     request.RepositoryUrl,
                     cancellationToken);
@@ -42,9 +46,12 @@ public static class ProjectsEndpoints
         // Получить все проекты
         group.MapGet("/", async (
             GetProjects query,
+            HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
-            var projects = await query.ExecuteAsync(cancellationToken);
+            var projects = await query.ExecuteAsync(
+                httpContext.User.GetRequiredUserId(),
+                cancellationToken);
             return Results.Ok(projects);
         })
         .WithName("GetProjects");
@@ -63,7 +70,8 @@ public static class ProjectsEndpoints
                 ? Results.NotFound()
                 : Results.Ok(project);
         })
-        .WithName("GetProjectById");
+        .WithName("GetProjectById")
+        .AddEndpointFilter<ProjectOwnerFilter>();
 
         return app;
     }

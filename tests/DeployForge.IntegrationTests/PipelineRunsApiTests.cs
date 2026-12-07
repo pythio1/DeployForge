@@ -2,6 +2,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using DeployForge.Application.PipelineRuns;
+using DeployForge.Domain.Enums;
+using DeployForge.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DeployForge.IntegrationTests;
 
@@ -9,10 +14,12 @@ public sealed class PipelineRunsApiTests
     : IClassFixture<CustomWebApplicationFactory>
 {
     private readonly HttpClient _client;
+    private readonly CustomWebApplicationFactory _factory;
 
     public PipelineRunsApiTests(CustomWebApplicationFactory factory)
     {
-        _client = factory.CreateClient();
+        _factory = factory;
+        _client = factory.CreateAuthenticatedClient();
     }
 
     [Fact]
@@ -148,6 +155,149 @@ public sealed class PipelineRunsApiTests
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 
+    [Fact]
+    public async Task Create_ShouldPersistStepRunsAndTransactionalOutboxMessage()
+    {
+        var projectId = await CreateProjectAsync();
+        var pipelineId = await CreatePipelineAsync(projectId);
+
+        var response = await _client.PostAsync(
+            $"/api/projects/{projectId}/pipelines/{pipelineId}/runs",
+            null);
+        response.EnsureSuccessStatusCode();
+        using var json = JsonDocument.Parse(
+            await response.Content.ReadAsStringAsync());
+        var runId = json.RootElement.GetProperty("id").GetGuid();
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var run = await dbContext.PipelineRuns
+            .Include(item => item.StepRuns)
+            .SingleAsync(item => item.Id == runId);
+        var hasOutboxMessage = await dbContext.OutboxMessages.AnyAsync(
+            message => message.Payload.Contains(runId.ToString()));
+
+        Assert.Equal(2, run.StepRuns.Count);
+        Assert.All(run.StepRuns, step =>
+            Assert.Equal(PipelineStepRunStatus.Queued, step.Status));
+        Assert.True(hasOutboxMessage);
+    }
+
+    [Fact]
+    public async Task Cancel_WhenRunIsQueued_ShouldPersistCancelledStatus()
+    {
+        var projectId = await CreateProjectAsync();
+        var pipelineId = await CreatePipelineAsync(projectId);
+        var runId = await CreateRunAsync(projectId, pipelineId);
+
+        var response = await _client.PostAsync(
+            $"/api/projects/{projectId}/pipelines/{pipelineId}/runs/{runId}/cancel",
+            null);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(
+            $"/api/projects/{projectId}/pipelines/{pipelineId}/runs/{runId}",
+            response.Headers.Location?.OriginalString);
+        using var json = JsonDocument.Parse(
+            await response.Content.ReadAsStringAsync());
+        Assert.Equal(
+            "Cancelled",
+            json.RootElement.GetProperty("status").GetString());
+        Assert.NotEqual(
+            JsonValueKind.Null,
+            json.RootElement.GetProperty("cancellationRequestedAt").ValueKind);
+    }
+
+    [Fact]
+    public async Task Logs_ShouldSupportIncrementalReadsAndServerSentEvents()
+    {
+        var projectId = await CreateProjectAsync();
+        var pipelineId = await CreatePipelineAsync(projectId);
+        var runId = await CreateRunAsync(projectId, pipelineId);
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var logs = scope.ServiceProvider
+                .GetRequiredService<IPipelineRunLogRepository>();
+            await logs.AppendAsync(
+                runId,
+                PipelineLogStream.StandardOutput,
+                "restore completed");
+            await logs.AppendAsync(
+                runId,
+                PipelineLogStream.StandardError,
+                "test warning");
+        }
+        (await _client.PostAsync(
+            $"/api/projects/{projectId}/pipelines/{pipelineId}/runs/{runId}/cancel",
+            null)).EnsureSuccessStatusCode();
+
+        var response = await _client.GetAsync(
+            $"/api/projects/{projectId}/pipelines/{pipelineId}/runs/{runId}/logs?afterSequence=1");
+        var stream = await _client.GetAsync(
+            $"/api/projects/{projectId}/pipelines/{pipelineId}/runs/{runId}/logs/stream");
+
+        response.EnsureSuccessStatusCode();
+        stream.EnsureSuccessStatusCode();
+        using var json = JsonDocument.Parse(
+            await response.Content.ReadAsStringAsync());
+        var logsAfterFirst = json.RootElement.EnumerateArray().ToList();
+        var eventStream = await stream.Content.ReadAsStringAsync();
+        Assert.Single(logsAfterFirst);
+        Assert.Equal(
+            "test warning",
+            logsAfterFirst[0].GetProperty("message").GetString());
+        Assert.Equal("text/event-stream", stream.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("event: log", eventStream);
+        Assert.Contains("restore completed", eventStream);
+        Assert.Contains("test warning", eventStream);
+    }
+
+    [Fact]
+    public async Task LeaseAcquisition_ShouldBeAtomicAndOwnerValidated()
+    {
+        var projectId = await CreateProjectAsync();
+        var pipelineId = await CreatePipelineAsync(projectId);
+        var runId = await CreateRunAsync(projectId, pipelineId);
+        var firstLease = Guid.NewGuid();
+        var secondLease = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+
+        await using var firstScope = _factory.Services.CreateAsyncScope();
+        await using var secondScope = _factory.Services.CreateAsyncScope();
+        var firstRepository = firstScope.ServiceProvider
+            .GetRequiredService<IPipelineRunRepository>();
+        var secondRepository = secondScope.ServiceProvider
+            .GetRequiredService<IPipelineRunRepository>();
+
+        var acquired = await firstRepository.TryAcquireLeaseAsync(
+            runId,
+            firstLease,
+            now,
+            TimeSpan.FromSeconds(30));
+        var rejected = await secondRepository.TryAcquireLeaseAsync(
+            runId,
+            secondLease,
+            now,
+            TimeSpan.FromSeconds(30));
+        var wrongOwnerRenewed = await secondRepository.RenewLeaseAsync(
+            runId,
+            secondLease,
+            now.AddSeconds(10),
+            TimeSpan.FromSeconds(30));
+        var ownerRenewed = await secondRepository.RenewLeaseAsync(
+            runId,
+            firstLease,
+            now.AddSeconds(10),
+            TimeSpan.FromSeconds(30));
+
+        Assert.NotNull(acquired);
+        Assert.Null(rejected);
+        Assert.False(wrongOwnerRenewed);
+        Assert.True(ownerRenewed);
+        Assert.Equal(firstLease, acquired.LeaseId);
+        Assert.Equal(1, acquired.AttemptCount);
+    }
+
     private async Task<Guid> CreateProjectAsync()
     {
         var response = await _client.PostAsJsonAsync(
@@ -195,6 +345,17 @@ public sealed class PipelineRunsApiTests
         using var json = JsonDocument.Parse(
             await response.Content.ReadAsStringAsync());
 
+        return json.RootElement.GetProperty("id").GetGuid();
+    }
+
+    private async Task<Guid> CreateRunAsync(Guid projectId, Guid pipelineId)
+    {
+        var response = await _client.PostAsync(
+            $"/api/projects/{projectId}/pipelines/{pipelineId}/runs",
+            null);
+        response.EnsureSuccessStatusCode();
+        using var json = JsonDocument.Parse(
+            await response.Content.ReadAsStringAsync());
         return json.RootElement.GetProperty("id").GetGuid();
     }
 }
