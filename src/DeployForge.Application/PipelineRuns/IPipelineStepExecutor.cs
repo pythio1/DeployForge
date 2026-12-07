@@ -4,7 +4,7 @@ namespace DeployForge.Application.PipelineRuns;
 
 public interface IPipelineStepExecutor
 {
-    Task ExecuteAsync(
+    Task<PipelineExecutionResult> ExecuteAsync(
         string repositoryUrl,
         string? repositorySecret,
         IReadOnlyList<PipelineStep> steps,

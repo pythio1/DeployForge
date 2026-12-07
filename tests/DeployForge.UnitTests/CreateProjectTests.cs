@@ -12,15 +12,17 @@ public class CreateProjectTests
         // Arrange
         var repository = new FakeProjectRepository();
         var useCase = new CreateProject(repository);
+        var ownerId = Guid.NewGuid();
 
         // Act
-            await Assert.ThrowsAsync<ArgumentException>(() =>
-            useCase.ExecuteAsync(
-                " ",
-                "https://github.com/user/deployforge"));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+        useCase.ExecuteAsync(
+            ownerId,
+            " ",
+            "https://github.com/user/deployforge"));
 
         // Assert
-        var projects = await repository.GetAllAsync();
+        var projects = await repository.GetAllByOwnerIdAsync(ownerId);
         Assert.Empty(projects);
     }
     [Fact]
@@ -32,9 +34,10 @@ public class CreateProjectTests
 
         const string name = "DeployForge";
         const string repositoryUrl = "https://github.com/user/deployforge";
+        var ownerId = Guid.NewGuid();
 
         // Act
-        var projectId = await useCase.ExecuteAsync(name, repositoryUrl);
+        var projectId = await useCase.ExecuteAsync(ownerId, name, repositoryUrl);
 
         // Assert
         var savedProject = await repository.GetByIdAsync(projectId);
@@ -43,6 +46,7 @@ public class CreateProjectTests
         Assert.NotNull(savedProject);
         Assert.Equal(name, savedProject.Name);
         Assert.Equal(repositoryUrl, savedProject.RepositoryUrl);
+        Assert.Equal(ownerId, savedProject.OwnerId);
     }
 
     private sealed class FakeProjectRepository : IProjectRepository
@@ -57,10 +61,13 @@ public class CreateProjectTests
             return Task.CompletedTask;
         }
 
-        public Task<IReadOnlyList<Project>> GetAllAsync(
+        public Task<IReadOnlyList<Project>> GetAllByOwnerIdAsync(
+            Guid ownerId,
             CancellationToken cancellationToken = default)
         {
-            IReadOnlyList<Project> result = _projects.ToList();
+            IReadOnlyList<Project> result = _projects
+                .Where(project => project.OwnerId == ownerId)
+                .ToList();
             return Task.FromResult(result);
         }
 

@@ -1,4 +1,5 @@
 using DeployForge.Application.RepositoryCredentials;
+using DeployForge.Api.Security;
 
 namespace DeployForge.Api.Endpoints;
 
@@ -9,7 +10,9 @@ public static class RepositoryCredentialsEndpoints
     {
         var group = app.MapGroup(
                 "/api/projects/{projectId:guid}/repository-credential")
-            .WithTags("Repository credentials");
+            .WithTags("Repository credentials")
+            .RequireAuthorization()
+            .AddEndpointFilter<ProjectOwnerFilter>();
 
         group.MapPut("/", async (
             Guid projectId,

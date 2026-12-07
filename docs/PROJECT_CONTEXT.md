@@ -1,447 +1,140 @@
 # DeployForge — Project Context
 
-> Рабочая техническая документация проекта.
-> Последнее обновление: 25 ноября 2026 года.
+> Рабочий технический контекст. Обновлён 7 декабря 2026 года.
 
-## 1. Назначение проекта
+## Назначение
 
-**DeployForge** — pet-проект: self-hosted платформа для автоматизации сборки и развертывания приложений.
+DeployForge — self-hosted backend CI/CD-платформы на .NET 10. Пользователь регистрируется, создаёт проект для Git-репозитория, описывает pipeline из упорядоченных shell-команд и запускает его через отдельный Runner. Репозиторий клонируется и команды выполняются в разных Docker-контейнерах.
 
-Цель — создать собственную CI/CD-платформу, которая позволяет:
-- подключать Git-репозитории;
-- создавать проекты и pipeline;
-- описывать последовательность шагов выполнения;
-- запускать pipeline через фоновый Runner;
-- выполнять команды в Docker-контейнерах;
-- отслеживать состояние выполнения;
-- в перспективе поддерживать приватные GitHub-репозитории.
+Проект остаётся учебным и компактным, но критический путь строится с учётом изоляции пользователей, защиты секретов, отказоустойчивой доставки заданий и автоматических тестов.
 
-Проект разрабатывается постепенно, с упором на понятную архитектуру, безопасность, тестирование и практическое изучение .NET.
+## Решение
 
-## 2. Технологический стек
+- `src/DeployForge.Domain` — `User`, `Project`, `Pipeline`, `PipelineStep`, `PipelineRun`, `PipelineStepRun`, `PipelineRunLog`, `RepositoryCredential` и правила переходов состояний.
+- `src/DeployForge.Application` — сценарии Auth, Projects, Pipelines, PipelineRuns, RepositoryCredentials и интерфейсы портов.
+- `src/DeployForge.Infrastructure` — EF Core/PostgreSQL, RabbitMQ, outbox, Docker executor, PBKDF2 и Data Protection.
+- `src/DeployForge.Api` — Minimal API, JWT authentication и owner-фильтры.
+- `src/DeployForge.Runner` — consumer RabbitMQ, lease/heartbeat, cancellation и выполнение pipeline.
+- `tests` — unit- и integration-тесты.
 
-| Технология | Назначение |
-|---|---|
-| C# | Основной язык |
-| .NET 10 | Платформа |
-| ASP.NET Core Minimal API | HTTP API |
-| Entity Framework Core 10 | ORM |
-| PostgreSQL 17 | Основная БД |
-| RabbitMQ 4 | Очередь задач |
-| Docker | Изолированное выполнение pipeline |
-| Docker.DotNet | Управление Docker из C# |
-| xUnit | Тестирование |
-| GitHub Actions | CI |
-| Swagger / Swashbuckle | API-документация |
-| Serilog | Логирование |
+Стек: ASP.NET Core, EF Core 10, PostgreSQL 17, RabbitMQ 4, Docker.DotNet, xUnit, GitHub Actions.
 
-Среда разработки: macOS, Apple Silicon.
+## Реализованный сценарий
 
-Установленный .NET SDK на момент проверки: 10.0.403.
+1. `POST /api/auth/register` создаёт пользователя с нормализованным email и PBKDF2-SHA256 password hash, затем выдаёт подписанный JWT.
+2. Авторизованный пользователь создаёт принадлежащий ему Project.
+3. Owner-фильтр защищает pipelines, runs, logs и repository credentials проекта.
+4. Пользователь создаёт Pipeline и упорядоченные PipelineStep.
+5. При запуске в одной транзакции PostgreSQL создаются PipelineRun, snapshot его PipelineStepRun и OutboxMessage.
+6. `OutboxDispatcher` блокирует очередное сообщение через `FOR UPDATE SKIP LOCKED`, публикует его в RabbitMQ и помечает обработанным. При ошибке используется exponential backoff.
+7. Runner получает persistent message из `pipeline-runs.v2`, берёт 30-секундный lease и продлевает его каждые 10 секунд.
+8. После аварии Runner просроченный lease может забрать другой worker. `AttemptCount` фиксирует число полученных lease.
+9. Clone-контейнер получает GitHub token через `GIT_ASKPASS`, клонирует код в named volume и удаляется.
+10. Execution-контейнер не получает token, выполняет шаги по порядку и возвращает exit codes и stdout/stderr.
+11. Runner сохраняет результаты шагов, логи и итоговый статус.
+12. Инфраструктурные ошибки обработки сообщения повторяются до трёх раз; затем сообщение попадает в `pipeline-runs.v2.dead-letter`.
 
-## 3. Структура решения
+## Авторизация и совместимость
 
-Решение: `DeployForge.sln`.
+- Все маршруты кроме `/api/auth/register` и `/api/auth/login` требуют Bearer JWT.
+- Список проектов фильтруется по `OwnerId`.
+- Доступ к чужому существующему проекту возвращает `403`, отсутствующий проект — `404`.
+- Пароль должен содержать не менее 12 символов.
+- JWT signing key должен содержать не менее 32 байт.
+- В миграции `AddAuthenticationLogsAndReliability` поле `Projects.OwnerId` nullable для безопасного обновления старых БД. Старые проекты с `OwnerId = null` скрыты, пока администратор не назначит существующего пользователя.
 
-### src/DeployForge.Domain
+## Runs, cancellation и logs
 
-Доменный слой. Содержит бизнес-сущности и правила.
+`PipelineRun` хранит:
 
-Основные сущности:
-- `Project`
-- `Pipeline`
-- `PipelineStep`
-- `PipelineRun`
-- `RepositoryCredential`
+- `Queued`, `Running`, `Succeeded`, `Failed`, `Cancelled`;
+- время создания, старта, завершения и запроса отмены;
+- failure message;
+- lease ID, expiry и heartbeat;
+- attempt count;
+- коллекцию step runs со статусом, exit code и временем.
 
-Перечисления:
-- `Enums/PipelineRunStatus.cs`
+Отмена queued run происходит сразу. Для running run API сохраняет запрос отмены, а heartbeat-monitor Runner отменяет execution token.
 
-### src/DeployForge.Application
+Логи имеют монотонный `Sequence`, тип `System`, `StandardOutput` или `StandardError`, сообщение и время. Доступны:
 
-Сценарии использования и интерфейсы взаимодействия между слоями.
+- incremental read через `?afterSequence=N`;
+- SSE через `/logs/stream`.
 
-Основные направления:
-- Projects
-- Pipelines
-- PipelineRuns
+Текущее ограничение: stdout/stderr Docker executor сохраняются после завершения execution-контейнера; system events и terminal status можно наблюдать через SSE.
 
-Содержит интерфейсы репозиториев, очереди и исполнителя pipeline.
+## Секреты и Docker
 
-### src/DeployForge.Infrastructure
+- Поддерживается provider `github`.
+- В БД секрет шифруется ASP.NET Core Data Protection.
+- API никогда не возвращает plaintext или encrypted secret.
+- API и Runner должны использовать общий постоянный key ring.
+- Repository URL обязан быть абсолютным HTTPS URL без userinfo, query и fragment.
+- Clone script и аргументы процесса не содержат token.
+- Execution-контейнер запускается без privileged mode и capabilities, с `no-new-privileges`, memory/CPU/PID limits и timeout.
+- Контейнеры и named volume удаляются после выполнения.
 
-Реализации инфраструктурных зависимостей:
-- Persistence — Entity Framework Core и PostgreSQL;
-- Messaging — RabbitMQ;
-- Execution — Docker Executor.
+## База данных
 
-Основные файлы:
-- `Persistence/AppDbContext.cs`
-- `Persistence/ProjectRepository.cs`
-- `Persistence/PipelineRepository.cs`
-- `Persistence/PipelineRunRepository.cs`
-- `Messaging/RabbitMqPipelineRunQueue.cs`
-- `Execution/DockerPipelineStepExecutor.cs`
-- `Execution/DockerExecutorOptions.cs`
-
-### src/DeployForge.Api
-
-ASP.NET Core Minimal API.
-
-Отвечает за HTTP-запросы и регистрацию зависимостей API.
-
-Основные файлы:
-- `Program.cs`
-- `Endpoints/ProjectsEndpoints.cs`
-- `Endpoints/PipelinesEndpoints.cs`
-
-### src/DeployForge.Runner
-
-Фоновое приложение, обрабатывающее задачи из RabbitMQ.
-
-Основные файлы:
-- `Program.cs`
-- `Worker.cs`
-
-### tests/DeployForge.UnitTests
-
-Модульные тесты Domain и Application.
-
-### tests/DeployForge.IntegrationTests
-
-Интеграционные тесты API и работы с PostgreSQL.
-
-### infrastructure
-
-Содержит локальную инфраструктуру:
-
-- `infrastructure/docker-compose.yml`
-
-### .github
-
-CI-конфигурация:
-
-- `.github/workflows/ci.yml`
-
-### docs
-
-Техническая документация проекта.
-
-## 4. Архитектура и выполнение pipeline
-
-Основной сценарий работы:
-
-1. Пользователь создаёт Project через API.
-2. Для проекта создаётся Pipeline.
-3. Pipeline содержит упорядоченные PipelineStep.
-4. Пользователь запускает Pipeline.
-5. Создаётся PipelineRun.
-6. Запрос на выполнение публикуется в RabbitMQ.
-7. Runner получает сообщение из очереди.
-8. Runner загружает Pipeline и Project из PostgreSQL.
-9. Runner вызывает `IPipelineStepExecutor`.
-10. Docker Executor клонирует репозиторий и выполняет команды шагов.
-11. Результат сохраняется в PipelineRun.
-
-Текущая очередь RabbitMQ называется `pipeline-runs`.
-
-Основной исполнитель:
-`DockerPipelineStepExecutor`.
-
-Интерфейс:
-`IPipelineStepExecutor`.
-
-## 5. Доменная модель
-
-### Project
-
-Содержит:
-- Id;
-- Name;
-- RepositoryUrl;
-- CreatedAt;
-- Pipelines;
-- RepositoryCredential (опциональная связь, добавлена в текущей незакоммиченной работе).
-
-### Pipeline
-
-Принадлежит Project.
-
-Содержит:
-- Id;
-- ProjectId;
-- Name;
-- CreatedAt;
-- Steps.
-
-Поддерживает добавление шагов с проверкой уникальности Order.
-
-### PipelineStep
-
-Шаг pipeline с порядком выполнения и командой.
-
-### PipelineRun
-
-Экземпляр запуска pipeline.
-
-Использует статус из `PipelineRunStatus`.
-
-### RepositoryCredential
-
-Сущность для зашифрованных учётных данных доступа к Git-репозиторию.
-
-Текущие свойства:
-- Id;
-- ProjectId;
-- Provider;
-- EncryptedSecret;
-- CreatedAt.
-
-Есть метод `UpdateEncryptedSecret()`.
-
-Связь: один Project — не более одной RepositoryCredential.
-
-Секрет шифруется через ASP.NET Core Data Protection до сохранения в БД. API не возвращает ни исходное, ни зашифрованное значение.
-
-## 6. База данных и миграции
-
-Используется PostgreSQL 17.
-
-EF Core DbContext:
-`src/DeployForge.Infrastructure/Persistence/AppDbContext.cs`.
-
-Обнаруженные миграции:
+Миграции:
 
 1. `20261107211542_InitialCreate`
 2. `20261108164938_AddPipelines`
 3. `20261108175230_AddPipelineRuns`
 4. `20261125162443_AddRepositoryCredentials`
+5. `20261207221550_AddAuthenticationLogsAndReliability`
 
-Миграции находятся в:
-`src/DeployForge.Infrastructure/Persistence/Migrations/`.
+Последняя миграция добавляет Users, ownership, step runs, logs, lease fields и outbox.
 
-Отношения:
-- Project → Pipelines: один ко многим;
-- Pipeline → PipelineSteps: один ко многим;
-- Pipeline → PipelineRuns: один ко многим;
-- Project → RepositoryCredential: один к одному, с уникальным индексом по ProjectId и каскадным удалением.
+## API
 
-## 7. HTTP API
+Полная таблица маршрутов и примеры находятся в корневом `README.md`. Основные новые маршруты:
 
-API работает локально по адресу:
-`http://localhost:5148`.
+- `POST /api/auth/register`
+- `POST /api/auth/login`
+- `POST .../runs/{runId}/cancel`
+- `GET .../runs/{runId}/logs`
+- `GET .../runs/{runId}/logs/stream`
 
 Swagger включён в Development.
 
-Известные маршруты:
+## Тесты и CI
 
-- `POST /api/projects` — создание проекта;
-- `GET /api/projects` — получение проектов;
-- `GET /api/projects/{projectId}` — получение проекта по ID;
-- `POST /api/projects/{projectId}/pipelines` — создание pipeline;
-- `GET /api/projects/{projectId}/pipelines` — список pipeline;
-- `GET /api/projects/{projectId}/pipelines/{pipelineId}` — получение pipeline;
-- `DELETE /api/projects/{projectId}/pipelines/{pipelineId}` — удаление pipeline;
-- `POST /api/projects/{projectId}/pipelines/{pipelineId}/runs` — запуск pipeline;
-- GET-маршруты для получения списка запусков и отдельного запуска;
-- `PUT /api/projects/{projectId}/repository-credential` — добавление или ротация токена;
-- `GET /api/projects/{projectId}/repository-credential` — только метаданные credential;
-- `DELETE /api/projects/{projectId}/repository-credential` — удаление credential.
+Подтверждено локально на реальном PostgreSQL:
 
-## 8. Runner и Docker Executor
+- Release build: 0 warnings, 0 errors;
+- Unit tests: 48/48;
+- Integration tests: 27/27.
 
-Runner — отдельное фоновое приложение.
+Integration suite применяет настоящие EF migrations, подменяет RabbitMQ publisher тестовой реализацией и отключает параллельность классов, потому что они используют общую БД и background outbox dispatcher.
 
-Он:
-- получает задания из RabbitMQ;
-- загружает данные запуска из PostgreSQL;
-- переводит PipelineRun в Running;
-- вызывает исполнитель;
-- сохраняет Success или Failed;
-- подтверждает обработку сообщения RabbitMQ.
+GitHub Actions поднимает PostgreSQL и RabbitMQ, выполняет restore, Release build и оба test project при push/PR в `main`.
 
-Docker Executor:
-- проверяет URL репозитория;
-- требует абсолютный HTTPS URL;
-- запрещает UserInfo, query и fragment в URL;
-- клонирует репозиторий через `git clone --depth 1`;
-- выполняет команды шагов в порядке Order;
-- ограничивает память, CPU и количество процессов;
-- отключает Privileged;
-- сбрасывает capabilities;
-- включает `no-new-privileges`;
-- удаляет контейнер после выполнения;
-- использует таймаут выполнения.
+## Конфигурация
 
-Клонирование и выполнение разделены:
-- доверенный clone-контейнер получает токен через переменную окружения и Git `GIT_ASKPASS`;
-- токен не попадает в аргументы процесса и clone script;
-- после клонирования clone-контейнер удаляется;
-- исходный код передаётся через краткоживущий named Docker volume;
-- pipeline-контейнер не получает токен;
-- после запуска удаляются оба контейнера и volume.
+Обязательные значения:
 
-## 9. Локальная инфраструктура
+- `ConnectionStrings__DefaultConnection`
+- `DEPLOYFORGE_DATAPROTECTION_KEYS_PATH`
+- `RabbitMQ__HostName`, `RabbitMQ__Port`, `RabbitMQ__UserName`, `RabbitMQ__Password`
+- `Jwt__SigningKey`; при необходимости `Jwt__Issuer`, `Jwt__Audience`, `Jwt__LifetimeMinutes`
 
-Docker Compose:
-`infrastructure/docker-compose.yml`.
+Runner дополнительно принимает `Docker__Endpoint` и секцию `DockerExecutor` (`Image`, `MemoryLimitBytes`, `NanoCpus`, `TimeoutSeconds`).
 
-Используемые сервисы:
-- PostgreSQL 17;
-- RabbitMQ 4 Management.
+## Следующие приоритеты
 
-Локальные переменные окружения хранятся в `.env`.
+Первые три прежних пункта — authentication/ownership, logs/cancellation и runner reliability/outbox — реализованы. Следующая разумная последовательность:
 
-Шаблон:
-`.env.example`.
+1. Добавить webhook-триггеры GitHub с проверкой подписи и защитой от повторной доставки.
+2. Перейти к настоящему streaming stdout/stderr во время работы контейнера и хранению больших логов вне основной таблицы.
+3. Добавить refresh tokens, logout/revocation, password reset и rate limiting auth endpoints.
+4. Вынести production secrets/Data Protection keys в внешний secret store и описать ротацию.
+5. Добавить end-to-end тест с RabbitMQ и Docker executor, включая аварийный restart Runner.
+6. Добавить OpenTelemetry metrics/traces, health checks и административное наблюдение за outbox/DLQ/stale runs.
 
-Файл `.env` игнорируется Git. Его содержимое нельзя добавлять в документацию, коммиты или сообщения.
+## Правила безопасности
 
-Проверка конфигурации Compose:
-
-```bash
-docker compose --env-file .env -f infrastructure/docker-compose.yml config --quiet
-```
-
-Запуск инфраструктуры:
-
-```bash
-docker compose --env-file .env -f infrastructure/docker-compose.yml up -d
-```
-
-## 10. Тестирование
-
-Модульные тесты:
-`tests/DeployForge.UnitTests/`.
-
-Интеграционные тесты:
-`tests/DeployForge.IntegrationTests/`.
-
-Интеграционные тесты используют PostgreSQL.
-
-`CustomWebApplicationFactory`:
-- создаёт тестовый WebApplication;
-- использует отдельную тестовую строку подключения;
-- выполняет миграции;
-- синхронизирует миграции через `SemaphoreSlim`, чтобы избежать конфликтов при параллельном запуске тестов;
-- использует тестовую in-memory реализацию очереди вместо RabbitMQ;
-- использует отдельное временное хранилище ключей Data Protection.
-
-Последний локально подтверждённый результат:
-- сборка Release: успешно, без предупреждений;
-- 36 Unit Tests: успешно;
-- Integration Tests должны быть подтверждены в GitHub Actions: локальный запуск заблокирован ограничением диска текущего облачного окружения.
-
-## 11. CI — GitHub Actions
-
-Файл:
-`.github/workflows/ci.yml`.
-
-Workflow называется `DeployForge CI`.
-
-Запускается при:
-- push в main;
-- pull request в main.
-
-Используется `ubuntu-latest`.
-
-В CI поднимаются:
-- PostgreSQL 17;
-- RabbitMQ 4 Management.
-
-Шаги:
-1. Checkout repository.
-2. Setup .NET 10.
-3. Restore dependencies.
-4. Build solution в Release.
-5. Run unit tests.
-6. Run integration tests.
-
-Последний известный успешный GitHub Actions run:
-`42695223478`.
-
-В нём успешно завершились сборка, модульные и интеграционные тесты.
-
-Известные предупреждения:
-- предупреждение о будущем отказе от Node.js 20 в GitHub Actions;
-- предупреждение о переходе `ubuntu-latest` на Ubuntu 26.
-
-На момент последней проверки эти предупреждения не блокировали CI.
-
-## 12. Поддержка приватных GitHub-репозиториев
-
-Реализовано:
-
-1. Domain-сущность и EF Core связь RepositoryCredential.
-2. Шифрование секрета через ASP.NET Core Data Protection.
-3. Общее постоянное хранилище ключей для API и Runner.
-4. Repository и Application use cases для credentials.
-5. API добавления, ротации, просмотра метаданных и удаления токена.
-6. Отдельный доверенный clone-контейнер и передача кода через Docker volume.
-7. Unit и Integration тесты.
-8. EF Core migration `AddRepositoryCredentials`.
-
-Для GitHub предпочтителен Fine-grained Personal Access Token с минимальными правами: доступ только к нужному репозиторию и Contents: Read-only.
-
-Токен не должен:
-- попадать в Git;
-- попадать в логи;
-- находиться в URL репозитория;
-- передаваться пользовательским pipeline-командам.
-
-Реальный токен в репозиторий и тестовые данные не добавлялся.
-
-## 13. Известный технический долг
-
-Не является частью текущей задачи, но требует внимания в будущем:
-
-- надёжное хранение и ротация ключей Data Protection;
-- обработка зависших PipelineRun при аварийном завершении Runner;
-- согласованность сохранения PipelineRun и публикации сообщения RabbitMQ;
-- Outbox Pattern для надёжной публикации событий;
-- улучшение конфигурации секретов и подключения RabbitMQ;
-- проверка совместимости версий NuGet-пакетов;
-- обновление предупреждений GitHub Actions.
-
-## 14. Правила разработки
-
-Работа над DeployForge ведётся небольшими последовательными шагами.
-
-Договорённости:
-
-1. Перед изменением изучаем существующий код.
-2. Не переписываем архитектуру без необходимости.
-3. Каждый шаг сопровождается объяснением.
-4. Для файлов всегда указываем полный путь от корня проекта.
-5. Не предполагаем, что пользователь выполнил команду, пока не увидели результат.
-6. Не просим присылать пароли, токены и другие секреты.
-7. Не выполняем сборку, тесты, миграции и другие команды без объяснения и согласования этапа.
-8. Не выполняем commit или push без явного согласия пользователя.
-9. После крупного этапа обновляем этот документ.
-10. Перед добавлением новой функциональности учитываем безопасность.
-
-Среда разработки:
-- macOS;
-- Apple Silicon;
-- Terminal;
-- Vim.
-
-## 15. Текущее состояние Git
-
-Работа над credentials и приватным клонированием завершена в исходниках. Перед слиянием требуется зелёный GitHub Actions run.
-
-## 16. Ближайшие шаги
-
-Текущий этап: стабилизация и эксплуатационная безопасность.
-
-Ближайшая последовательность:
-
-1. Добавить аутентификацию и авторизацию API.
-2. Внедрить Outbox Pattern для атомарной публикации запусков.
-3. Обработать зависшие PipelineRun после аварий Runner.
-4. Настроить production-хранилище и ротацию Data Protection keys.
-5. Добавить end-to-end тест запуска приватного тестового репозитория без реальных пользовательских токенов.
-
----
-
-**Документ является рабочим контекстом проекта.** При изменении архитектуры, API, базы данных, CI или статуса реализации его необходимо актуализировать.
+- Не коммитить `.env`, JWT keys, Data Protection keys или repository tokens.
+- Для GitHub использовать fine-grained token только с `Contents: Read` для нужного репозитория.
+- Не выставлять Docker socket или RabbitMQ Management в недоверенную сеть.
+- Перед удалением старой `pipeline-runs` проверить, что в ней нет ожидающих сообщений; новый код использует `pipeline-runs.v2`.

@@ -23,7 +23,7 @@ public sealed class DockerPipelineStepExecutor : IPipelineStepExecutor
         _logger = logger;
     }
 
-    public async Task ExecuteAsync(
+    public async Task<PipelineExecutionResult> ExecuteAsync(
         string repositoryUrl,
         string? repositorySecret,
         IReadOnlyList<PipelineStep> steps,
@@ -65,23 +65,37 @@ public sealed class DockerPipelineStepExecutor : IPipelineStepExecutor
                 new VolumesCreateParameters { Name = volumeName },
                 timeoutCts.Token);
 
-            cloneContainerId = await CreateAndRunContainerAsync(
+            var cloneResult = await CreateAndRunContainerAsync(
                 CreateCloneContainerParameters(
                     repositoryUrl,
                     repositorySecret,
                     volumeName),
                 "repository clone",
+                throwOnFailure: true,
                 timeoutCts.Token);
+            cloneContainerId = cloneResult.ContainerId;
 
             await RemoveContainerAsync(
                 cloneContainerId,
                 throwOnFailure: true);
             cloneContainerId = null;
 
-            executionContainerId = await CreateAndRunContainerAsync(
+            var executionResult = await CreateAndRunContainerAsync(
                 CreateExecutionContainerParameters(steps, volumeName),
                 "pipeline execution",
+                throwOnFailure: false,
                 timeoutCts.Token);
+            executionContainerId = executionResult.ContainerId;
+
+            var parsed = DockerExecutionScriptBuilder.ParseExecutionOutput(
+                executionResult.StandardOutput,
+                steps,
+                executionResult.ExitCode);
+
+            return new PipelineExecutionResult(
+                parsed.Steps,
+                parsed.StandardOutput,
+                executionResult.StandardError);
         }
         catch (OperationCanceledException)
             when (!cancellationToken.IsCancellationRequested)
@@ -185,9 +199,10 @@ public sealed class DockerPipelineStepExecutor : IPipelineStepExecutor
         };
     }
 
-    private async Task<string> CreateAndRunContainerAsync(
+    private async Task<ContainerExecutionResult> CreateAndRunContainerAsync(
         CreateContainerParameters parameters,
         string stage,
+        bool throwOnFailure,
         CancellationToken cancellationToken)
     {
         _logger.LogInformation(
@@ -247,13 +262,17 @@ public sealed class DockerPipelineStepExecutor : IPipelineStepExecutor
                     stage,
                     stderr);
 
-            if (result.StatusCode != 0)
+            if (throwOnFailure && result.StatusCode != 0)
             {
                 throw new InvalidOperationException(
                     $"{stage} failed with exit code {result.StatusCode}.");
             }
 
-            return containerId;
+            return new ContainerExecutionResult(
+                containerId,
+                result.StatusCode,
+                stdout,
+                stderr);
         }
         catch
         {
@@ -261,6 +280,12 @@ public sealed class DockerPipelineStepExecutor : IPipelineStepExecutor
             throw;
         }
     }
+
+    private sealed record ContainerExecutionResult(
+        string ContainerId,
+        long ExitCode,
+        string StandardOutput,
+        string StandardError);
 
     private async Task RemoveContainerAsync(
         string containerId,

@@ -6,7 +6,8 @@ public interface IProjectRepository
 {
     Task AddAsync(Project project, CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<Project>> GetAllAsync(
+    Task<IReadOnlyList<Project>> GetAllByOwnerIdAsync(
+        Guid ownerId,
         CancellationToken cancellationToken = default);
 
     Task<Project?> GetByIdAsync(

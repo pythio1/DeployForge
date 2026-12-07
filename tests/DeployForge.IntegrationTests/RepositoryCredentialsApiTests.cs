@@ -13,7 +13,7 @@ public class RepositoryCredentialsApiTests(
     [Fact]
     public async Task CredentialLifecycle_ShouldNeverExposeSecret()
     {
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var projectId = await CreateProjectAsync(client);
         const string firstSecret = "github_pat_first-secret";
 
@@ -72,7 +72,7 @@ public class RepositoryCredentialsApiTests(
     [Fact]
     public async Task PutCredential_ShouldRejectUnsupportedProvider()
     {
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         var projectId = await CreateProjectAsync(client);
 
         var response = await client.PutAsJsonAsync(
@@ -85,7 +85,7 @@ public class RepositoryCredentialsApiTests(
     [Fact]
     public async Task PutCredential_ShouldReturnNotFound_WhenProjectIsMissing()
     {
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
 
         var response = await client.PutAsJsonAsync(
             $"/api/projects/{Guid.NewGuid()}/repository-credential",

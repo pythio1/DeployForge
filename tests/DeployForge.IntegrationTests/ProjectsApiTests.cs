@@ -11,7 +11,7 @@ public class ProjectsApiTests(
     public async Task PostProject_ShouldReturnCreated()
     {
         // Arrange
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
 
         var request = new
         {
@@ -37,7 +37,7 @@ public class ProjectsApiTests(
     public async Task GetProject_ShouldReturnCreatedProject()
     {
         // Arrange
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
 
         var request = new
         {
@@ -76,7 +76,7 @@ public class ProjectsApiTests(
     public async Task GetProject_ShouldReturnNotFound_WhenProjectDoesNotExist()
     {
         // Arrange
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
 
         var nonExistingId = Guid.NewGuid();
 
@@ -91,7 +91,7 @@ public class ProjectsApiTests(
     public async Task GetProjects_ShouldReturnProjects()
     {
         // Arrange
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
 
         var request = new
         {
@@ -121,6 +121,33 @@ public class ProjectsApiTests(
 
         Assert.NotNull(projects);
         Assert.Contains(projects, project => project.Id == createdProject.Id);
+    }
+
+    [Fact]
+    public async Task Project_ShouldOnlyBeAccessibleByItsOwner()
+    {
+        using var owner = factory.CreateAuthenticatedClient();
+        using var anotherUser = factory.CreateAuthenticatedClient();
+        var createResponse = await owner.PostAsJsonAsync(
+            "/api/projects",
+            new
+            {
+                Name = "Private Project",
+                RepositoryUrl = "https://github.com/user/private-project"
+            });
+        createResponse.EnsureSuccessStatusCode();
+        var project = await createResponse.Content
+            .ReadFromJsonAsync<CreateProjectResponse>();
+        Assert.NotNull(project);
+
+        var directAccess = await anotherUser.GetAsync(
+            $"/api/projects/{project.Id}");
+        var list = await anotherUser.GetFromJsonAsync<List<ProjectResponse>>(
+            "/api/projects");
+
+        Assert.Equal(HttpStatusCode.Forbidden, directAccess.StatusCode);
+        Assert.NotNull(list);
+        Assert.DoesNotContain(list, item => item.Id == project.Id);
     }
     private sealed record ProjectResponse(
         Guid Id,

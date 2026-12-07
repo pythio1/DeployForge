@@ -26,7 +26,13 @@ public class ProjectRepositoryTests
 
         var repository = new ProjectRepository(dbContext);
 
+        var owner = new User(
+            $"repository-{Guid.NewGuid():N}@deployforge.test",
+            "integration-test-password-hash");
+        dbContext.Users.Add(owner);
+        await dbContext.SaveChangesAsync();
         var project = new Project(
+            owner.Id,
             $"IntegrationTestProject-{Guid.NewGuid():N}",
             "https://github.com/user/integration-test");
 
@@ -54,12 +60,20 @@ public class ProjectRepositoryTests
         var repository = new ProjectRepository(dbContext);
 
         var uniqueId = Guid.NewGuid().ToString("N");
+        var owner = new User(
+            $"repository-list-{Guid.NewGuid():N}@deployforge.test",
+            "integration-test-password-hash");
+        dbContext.Users.Add(owner);
+        await dbContext.SaveChangesAsync();
+        var ownerId = owner.Id;
 
         var firstProject = new Project(
+            ownerId,
             $"Project-A-{uniqueId}",
             "https://github.com/user/project-a");
 
         var secondProject = new Project(
+            ownerId,
             $"Project-B-{uniqueId}",
             "https://github.com/user/project-b");
 
@@ -67,7 +81,7 @@ public class ProjectRepositoryTests
         await repository.AddAsync(firstProject);
         await repository.AddAsync(secondProject);
 
-        var projects = await repository.GetAllAsync();
+        var projects = await repository.GetAllByOwnerIdAsync(ownerId);
 
         // Assert
         Assert.Contains(projects, p => p.Id == firstProject.Id);

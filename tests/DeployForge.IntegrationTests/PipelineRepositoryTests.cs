@@ -23,7 +23,12 @@ public sealed class PipelineRepositoryTests
         var dbContext = scope.ServiceProvider
             .GetRequiredService<AppDbContext>();
 
+        var owner = new User(
+            $"pipeline-repository-{Guid.NewGuid():N}@deployforge.test",
+            "integration-test-password-hash");
+        dbContext.Users.Add(owner);
         var project = new Project(
+            owner.Id,
             "Pipeline Test Project",
             "https://github.com/example/pipeline-test");
 

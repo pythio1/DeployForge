@@ -10,6 +10,7 @@ public class SetRepositoryCredentialTests
     public async Task ExecuteAsync_ShouldProtectAndCreateCredential()
     {
         var project = new Project(
+            Guid.NewGuid(),
             "Private project",
             "https://github.com/example/private-repository");
         var projectRepository = new FakeProjectRepository(project);
@@ -37,6 +38,7 @@ public class SetRepositoryCredentialTests
     public async Task ExecuteAsync_ShouldUpdateExistingCredential()
     {
         var project = new Project(
+            Guid.NewGuid(),
             "Private project",
             "https://github.com/example/private-repository");
         var existing = new RepositoryCredential(
@@ -108,10 +110,12 @@ public class SetRepositoryCredentialTests
             return Task.CompletedTask;
         }
 
-        public Task<IReadOnlyList<Project>> GetAllAsync(
+        public Task<IReadOnlyList<Project>> GetAllByOwnerIdAsync(
+            Guid ownerId,
             CancellationToken cancellationToken = default)
         {
-            return Task.FromResult<IReadOnlyList<Project>>(_projects);
+            return Task.FromResult<IReadOnlyList<Project>>(
+                _projects.Where(project => project.OwnerId == ownerId).ToList());
         }
 
         public Task<Project?> GetByIdAsync(

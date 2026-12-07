@@ -1,6 +1,46 @@
 @DeployForge.Api_HostAddress = http://localhost:5148
+@AccessToken = paste-access-token-here
+@ProjectId = paste-project-id-here
 
-GET {{DeployForge.Api_HostAddress}}/weatherforecast/
+POST {{DeployForge.Api_HostAddress}}/api/auth/register
+Content-Type: application/json
+
+{
+  "email": "owner@example.com",
+  "password": "a-long-local-password"
+}
+
+###
+
+POST {{DeployForge.Api_HostAddress}}/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "owner@example.com",
+  "password": "a-long-local-password"
+}
+
+###
+
+GET {{DeployForge.Api_HostAddress}}/api/projects
+Authorization: Bearer {{AccessToken}}
+Accept: application/json
+
+###
+
+POST {{DeployForge.Api_HostAddress}}/api/projects
+Authorization: Bearer {{AccessToken}}
+Content-Type: application/json
+
+{
+  "name": "DeployForge",
+  "repositoryUrl": "https://github.com/pythio1/DeployForge.git"
+}
+
+###
+
+GET {{DeployForge.Api_HostAddress}}/api/projects/{{ProjectId}}/pipelines
+Authorization: Bearer {{AccessToken}}
 Accept: application/json
 
 ###

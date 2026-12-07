@@ -5,8 +5,9 @@ namespace DeployForge.Application.PipelineRuns;
 
 public interface IPipelineRunRepository
 {
-    Task AddAsync(
+    Task AddWithOutboxAsync(
         PipelineRun pipelineRun,
+        PipelineRunRequested message,
         CancellationToken cancellationToken = default);
 
     Task<PipelineRun?> GetByIdAsync(
@@ -17,7 +18,28 @@ public interface IPipelineRunRepository
         Guid id,
         CancellationToken cancellationToken = default);
 
+    Task<PipelineRun?> TryAcquireLeaseAsync(
+        Guid runId,
+        Guid leaseId,
+        DateTimeOffset now,
+        TimeSpan duration,
+        CancellationToken cancellationToken = default);
+
+    Task<bool> RenewLeaseAsync(
+        Guid runId,
+        Guid leaseId,
+        DateTimeOffset now,
+        TimeSpan duration,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<PipelineRun>> GetByPipelineIdAsync(
         Guid pipelineId,
+        CancellationToken cancellationToken = default);
+
+    Task SaveChangesAsync(
+        CancellationToken cancellationToken = default);
+
+    Task<bool> IsCancellationRequestedAsync(
+        Guid runId,
         CancellationToken cancellationToken = default);
 }

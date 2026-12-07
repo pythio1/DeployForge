@@ -15,11 +15,13 @@ public sealed class ProjectRepository(AppDbContext dbContext) : IProjectReposito
         await dbContext.SaveChangesAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyList<Project>> GetAllAsync(
+    public async Task<IReadOnlyList<Project>> GetAllByOwnerIdAsync(
+        Guid ownerId,
         CancellationToken cancellationToken = default)
     {
         return await dbContext.Projects
             .AsNoTracking()
+            .Where(project => project.OwnerId == ownerId)
             .OrderBy(project => project.CreatedAt)
             .ToListAsync(cancellationToken);
     }
