@@ -189,6 +189,39 @@ namespace DeployForge.Infrastructure.Persistence.Migrations
                     b.ToTable("PipelineStepRuns");
                 });
 
+            modelBuilder.Entity("DeployForge.Domain.Entities.PipelineWebhook", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("EncryptedSecret")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<Guid>("PipelineId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PipelineId")
+                        .IsUnique();
+
+                    b.ToTable("PipelineWebhooks");
+                });
+
             modelBuilder.Entity("DeployForge.Domain.Entities.Project", b =>
                 {
                     b.Property<Guid>("Id")
@@ -270,6 +303,36 @@ namespace DeployForge.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("Users");
+                });
+
+            modelBuilder.Entity("DeployForge.Domain.Entities.WebhookDelivery", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("DeliveryId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("EventName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<Guid>("PipelineWebhookId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ReceivedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PipelineWebhookId", "DeliveryId")
+                        .IsUnique();
+
+                    b.ToTable("WebhookDeliveries");
                 });
 
             modelBuilder.Entity("DeployForge.Infrastructure.Persistence.OutboxMessage", b =>
@@ -355,6 +418,15 @@ namespace DeployForge.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("DeployForge.Domain.Entities.PipelineWebhook", b =>
+                {
+                    b.HasOne("DeployForge.Domain.Entities.Pipeline", null)
+                        .WithOne()
+                        .HasForeignKey("DeployForge.Domain.Entities.PipelineWebhook", "PipelineId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("DeployForge.Domain.Entities.Project", b =>
                 {
                     b.HasOne("DeployForge.Domain.Entities.User", null)
@@ -368,6 +440,15 @@ namespace DeployForge.Infrastructure.Persistence.Migrations
                     b.HasOne("DeployForge.Domain.Entities.Project", null)
                         .WithOne("RepositoryCredential")
                         .HasForeignKey("DeployForge.Domain.Entities.RepositoryCredential", "ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("DeployForge.Domain.Entities.WebhookDelivery", b =>
+                {
+                    b.HasOne("DeployForge.Domain.Entities.PipelineWebhook", null)
+                        .WithMany()
+                        .HasForeignKey("PipelineWebhookId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

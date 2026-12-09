@@ -1,6 +1,7 @@
 @DeployForge.Api_HostAddress = http://localhost:5148
 @AccessToken = paste-access-token-here
 @ProjectId = paste-project-id-here
+@PipelineId = paste-pipeline-id-here
 
 POST {{DeployForge.Api_HostAddress}}/api/auth/register
 Content-Type: application/json
@@ -40,6 +41,22 @@ Content-Type: application/json
 ###
 
 GET {{DeployForge.Api_HostAddress}}/api/projects/{{ProjectId}}/pipelines
+Authorization: Bearer {{AccessToken}}
+Accept: application/json
+
+###
+
+PUT {{DeployForge.Api_HostAddress}}/api/projects/{{ProjectId}}/pipelines/{{PipelineId}}/webhook
+Authorization: Bearer {{AccessToken}}
+Content-Type: application/json
+
+{
+  "secret": "replace-with-a-long-random-secret"
+}
+
+###
+
+GET {{DeployForge.Api_HostAddress}}/api/projects/{{ProjectId}}/pipelines/{{PipelineId}}/webhook
 Authorization: Bearer {{AccessToken}}
 Accept: application/json
 

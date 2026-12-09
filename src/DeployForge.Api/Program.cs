@@ -10,6 +10,7 @@ using DeployForge.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using DeployForge.Infrastructure.Messaging;
 using DeployForge.Application.RepositoryCredentials;
+using DeployForge.Application.Webhooks;
 using RabbitMQ.Client;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
@@ -86,6 +87,11 @@ builder.Services.AddScoped<
 builder.Services.AddScoped<SetRepositoryCredential>();
 builder.Services.AddScoped<GetRepositoryCredential>();
 builder.Services.AddScoped<DeleteRepositoryCredential>();
+builder.Services.AddScoped<IPipelineWebhookRepository, PipelineWebhookRepository>();
+builder.Services.AddScoped<SetPipelineWebhook>();
+builder.Services.AddScoped<GetPipelineWebhook>();
+builder.Services.AddScoped<DeletePipelineWebhook>();
+builder.Services.AddScoped<HandleGitHubWebhook>();
 builder.Services.AddSingleton(_ =>
     new ConnectionFactory
     {
@@ -114,6 +120,8 @@ app.MapAuthEndpoints();
 app.MapProjectsEndpoints();
 app.MapPipelinesEndpoints();
 app.MapRepositoryCredentialsEndpoints();
+app.MapPipelineWebhooksEndpoints();
+app.MapGitHubWebhooksEndpoints();
 app.Run();
 public partial class Program
 {
