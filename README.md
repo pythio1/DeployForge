@@ -1,6 +1,6 @@
 # DeployForge
 
-DeployForge is a self-hosted CI/CD backend built with .NET 10. It lets authenticated users connect Git repositories, define ordered pipelines, queue runs, follow persisted logs, and execute commands in restricted Docker containers.
+DeployForge is a self-hosted CI/CD backend built with .NET 10. It lets authenticated users connect Git repositories, define ordered pipelines, trigger runs manually or from signed GitHub webhooks, follow persisted logs, and execute commands in restricted Docker containers.
 
 The repository is intentionally small enough to study, but its execution path uses production-oriented patterns: project ownership, encrypted repository credentials, transactional outbox delivery, worker leases, retries, cancellation, and a dead-letter queue.
 
@@ -14,6 +14,7 @@ The repository is intentionally small enough to study, but its execution path us
 - Worker leases, heartbeats, expired-lease takeover, bounded message retries, and a dead-letter queue.
 - Run cancellation for queued and running jobs.
 - Persisted stdout, stderr, and system logs with incremental reads and an SSE endpoint.
+- Per-pipeline GitHub push webhooks with HMAC signature verification and delivery deduplication.
 - Public and private GitHub repositories; tokens are encrypted with ASP.NET Core Data Protection.
 - Separate clone and execution containers so user commands never receive the repository token.
 - Resource-limited, unprivileged execution containers.
@@ -22,8 +23,8 @@ The repository is intentionally small enough to study, but its execution path us
 ## Architecture
 
 ```text
-HTTP client
-    │  JWT
+HTTP client / GitHub webhook
+    │  JWT / HMAC signature
     ▼
 DeployForge.Api ─────────────── PostgreSQL
     │                              │
@@ -138,7 +139,7 @@ Passwords must contain at least 12 characters. A user can only list and access t
 
 ## API overview
 
-Except for registration and login, every route requires `Authorization: Bearer <token>`.
+Except for registration, login, and the GitHub callback route, every route requires `Authorization: Bearer <token>`.
 
 | Method | Route | Purpose |
 |---|---|---|
@@ -151,6 +152,10 @@ Except for registration and login, every route requires `Authorization: Bearer <
 | `GET` | `/api/projects/{projectId}/pipelines` | List pipelines |
 | `GET` | `/api/projects/{projectId}/pipelines/{pipelineId}` | Get a pipeline |
 | `DELETE` | `/api/projects/{projectId}/pipelines/{pipelineId}` | Delete a pipeline |
+| `PUT` | `/api/projects/{projectId}/pipelines/{pipelineId}/webhook` | Create or rotate a GitHub webhook secret |
+| `GET` | `/api/projects/{projectId}/pipelines/{pipelineId}/webhook` | Get webhook metadata and callback path |
+| `DELETE` | `/api/projects/{projectId}/pipelines/{pipelineId}/webhook` | Remove the webhook configuration |
+| `POST` | `/api/webhooks/github/{webhookId}` | Receive a signed GitHub event (public callback) |
 | `POST` | `/api/projects/{projectId}/pipelines/{pipelineId}/runs` | Queue a run |
 | `GET` | `/api/projects/{projectId}/pipelines/{pipelineId}/runs` | List runs |
 | `GET` | `/api/projects/{projectId}/pipelines/{pipelineId}/runs/{runId}` | Get run and step states |
@@ -182,6 +187,26 @@ Consume the SSE log stream:
 curl -N http://localhost:5148/api/projects/PROJECT_ID/pipelines/PIPELINE_ID/runs/RUN_ID/logs/stream \
   -H 'Authorization: Bearer ACCESS_TOKEN'
 ```
+
+## GitHub push webhooks
+
+Create a high-entropy secret of at least 16 characters, then configure it for a pipeline:
+
+```bash
+curl -X PUT http://localhost:5148/api/projects/PROJECT_ID/pipelines/PIPELINE_ID/webhook \
+  -H 'Authorization: Bearer ACCESS_TOKEN' \
+  -H 'Content-Type: application/json' \
+  -d '{"secret":"replace-with-a-long-random-secret"}'
+```
+
+The response contains a `callbackPath`, for example `/api/webhooks/github/WEBHOOK_ID`. In the repository's GitHub **Settings → Webhooks**, create a webhook with:
+
+- the public absolute URL formed from that callback path;
+- content type `application/json`;
+- the same secret;
+- only the push event selected.
+
+The callback verifies `X-Hub-Signature-256` against the exact request bytes, accepts payloads up to 1 MiB, and confirms that `repository.clone_url` matches the project's repository. GitHub delivery IDs are stored with a unique constraint, so a retried delivery queues at most one run. `ping` is acknowledged, while signed non-push events are accepted without creating a run.
 
 ## Private repositories and secrets
 
@@ -221,7 +246,7 @@ dotnet test tests/DeployForge.IntegrationTests/DeployForge.IntegrationTests.cspr
 
 Integration tests expect PostgreSQL at `localhost:5432`, database `deployforge_test`, user `deployforge`, password `dev_password`. Override it with `DEPLOYFORGE_TEST_CONNECTION_STRING` when needed.
 
-The current suite contains 48 unit tests and 27 integration tests. GitHub Actions runs the same Release build and both suites for pushes and pull requests targeting `main`.
+The current suite contains 53 unit tests and 32 integration tests. GitHub Actions runs the same Release build and both suites for pushes and pull requests targeting `main`.
 
 ## Upgrade notes
 
@@ -231,8 +256,8 @@ The Runner now uses `pipeline-runs.v2`; the previous `pipeline-runs` queue is no
 
 ## Current limitations
 
-- Only GitHub repository credentials are supported.
-- There is no web UI, webhook trigger, organization/team model, password reset, or refresh token yet.
+- Only GitHub repository credentials and push webhook triggers are supported; there is no branch filter or additional webhook provider yet.
+- There is no web UI, organization/team model, password reset, or refresh token yet.
 - Standard output is persisted after the execution container completes; system and terminal-state events are available while following SSE.
 - Runner hosts require access to a trusted Docker daemon.
 - Data Protection keys and JWT signing keys still require an external production secret-management and rotation policy.

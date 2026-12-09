@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.DataProtection;
 using DeployForge.Application.RepositoryCredentials;
+using DeployForge.Application.Webhooks;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DeployForge.Infrastructure.Security;
@@ -34,6 +35,9 @@ public static class DataProtectionServiceCollectionExtensions
         services.AddSingleton<
             IRepositorySecretProtector,
             DataProtectionRepositorySecretProtector>();
+        services.AddSingleton<
+            IWebhookSecretProtector,
+            DataProtectionWebhookSecretProtector>();
 
         return services;
     }

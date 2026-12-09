@@ -17,6 +17,8 @@ public sealed class AppDbContext(
     public DbSet<PipelineRun> PipelineRuns => Set<PipelineRun>();
     public DbSet<PipelineStepRun> PipelineStepRuns => Set<PipelineStepRun>();
     public DbSet<PipelineRunLog> PipelineRunLogs => Set<PipelineRunLog>();
+    public DbSet<PipelineWebhook> PipelineWebhooks => Set<PipelineWebhook>();
+    public DbSet<WebhookDelivery> WebhookDeliveries => Set<WebhookDelivery>();
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<RepositoryCredential> RepositoryCredentials =>
     Set<RepositoryCredential>();
@@ -100,6 +102,46 @@ public sealed class AppDbContext(
         modelBuilder.Entity<PipelineRunLog>()
             .Property(log => log.Message)
             .HasMaxLength(64_000);
+
+        modelBuilder.Entity<Pipeline>()
+            .HasOne<PipelineWebhook>()
+            .WithOne()
+            .HasForeignKey<PipelineWebhook>(webhook => webhook.PipelineId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PipelineWebhook>()
+            .HasIndex(webhook => webhook.PipelineId)
+            .IsUnique();
+
+        modelBuilder.Entity<PipelineWebhook>()
+            .Property(webhook => webhook.Provider)
+            .HasMaxLength(50);
+
+        modelBuilder.Entity<PipelineWebhook>()
+            .Property(webhook => webhook.EncryptedSecret)
+            .HasMaxLength(2000);
+
+        modelBuilder.Entity<PipelineWebhook>()
+            .HasMany<WebhookDelivery>()
+            .WithOne()
+            .HasForeignKey(delivery => delivery.PipelineWebhookId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<WebhookDelivery>()
+            .HasIndex(delivery => new
+            {
+                delivery.PipelineWebhookId,
+                delivery.DeliveryId
+            })
+            .IsUnique();
+
+        modelBuilder.Entity<WebhookDelivery>()
+            .Property(delivery => delivery.DeliveryId)
+            .HasMaxLength(200);
+
+        modelBuilder.Entity<WebhookDelivery>()
+            .Property(delivery => delivery.EventName)
+            .HasMaxLength(100);
 
         modelBuilder.Entity<OutboxMessage>()
             .HasIndex(message => new
