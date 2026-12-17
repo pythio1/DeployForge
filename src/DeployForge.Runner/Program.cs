@@ -12,6 +12,7 @@ using Microsoft.EntityFrameworkCore;
 using RabbitMQ.Client;
 
 var builder = Host.CreateApplicationBuilder(args);
+builder.ConfigureRuntime();
 var keysDirectory = builder.Configuration[
     "DEPLOYFORGE_DATAPROTECTION_KEYS_PATH"]
     ?? throw new InvalidOperationException(

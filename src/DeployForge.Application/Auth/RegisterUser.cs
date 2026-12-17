@@ -42,7 +42,7 @@ public sealed class RegisterUser(
             accessTokenService.Create(user));
     }
 
-    internal static void ValidatePassword(string password)
+    public static void ValidatePassword(string password)
     {
         if (string.IsNullOrWhiteSpace(password) || password.Length < 12)
         {

@@ -1,3 +1,4 @@
+using DeployForge.Infrastructure.Security;
 using System.Text.Json;
 using DeployForge.Application.PipelineRuns;
 using DeployForge.Application.Pipelines;
@@ -74,6 +75,8 @@ public sealed class Worker(
 
             try
             {
+                using var activity = RuntimeExtensions.Activities.StartActivity("pipeline.consume");
+                RuntimeExtensions.Deliveries.Add(1);
                 var outcome = await ProcessAsync(message, stoppingToken);
 
                 if (outcome == ProcessingOutcome.RetryActiveLease)
@@ -155,6 +158,8 @@ public sealed class Worker(
             .GetRequiredService<IPipelineRunRepository>();
         var logs = scope.ServiceProvider
             .GetRequiredService<IPipelineRunLogRepository>();
+        // Both repositories share the scoped DbContext. Appending the last log
+        // commits the tracked terminal status in the same transaction.
         var existingRun = await repository.GetByIdAsync(
             message.RunId,
             stoppingToken);
@@ -228,20 +233,8 @@ public sealed class Worker(
                 project.RepositoryUrl,
                 repositorySecret,
                 pipeline.Steps.ToList(),
+                (stream, line, token) => logs.AppendAsync(pipelineRun.Id, stream, line, token),
                 executionCts.Token);
-
-            await AppendOutputAsync(
-                logs,
-                pipelineRun.Id,
-                PipelineLogStream.StandardOutput,
-                result.StandardOutput,
-                stoppingToken);
-            await AppendOutputAsync(
-                logs,
-                pipelineRun.Id,
-                PipelineLogStream.StandardError,
-                result.StandardError,
-                stoppingToken);
 
             foreach (var step in result.Steps)
             {
@@ -268,7 +261,6 @@ public sealed class Worker(
                 pipelineRun.Succeed();
             }
 
-            await repository.SaveChangesAsync(stoppingToken);
             await logs.AppendAsync(
                 pipelineRun.Id,
                 PipelineLogStream.System,
@@ -293,7 +285,6 @@ public sealed class Worker(
                 pipelineRun.Fail("Execution lease was lost.");
             }
 
-            await repository.SaveChangesAsync(CancellationToken.None);
             await logs.AppendAsync(
                 pipelineRun.Id,
                 PipelineLogStream.System,
@@ -309,11 +300,10 @@ public sealed class Worker(
                 "Pipeline run {RunId} failed during execution.",
                 pipelineRun.Id);
             pipelineRun.Fail(exception.Message);
-            await repository.SaveChangesAsync(CancellationToken.None);
             await logs.AppendAsync(
                 pipelineRun.Id,
                 PipelineLogStream.StandardError,
-                exception.Message,
+                string.IsNullOrWhiteSpace(exception.Message) ? "Execution failed." : exception.Message,
                 CancellationToken.None);
         }
         finally
@@ -398,26 +388,6 @@ public sealed class Worker(
                 runId,
                 PipelineLogStream.System,
                 "Message moved to the dead-letter queue after retry exhaustion.");
-        }
-    }
-
-    private static async Task AppendOutputAsync(
-        IPipelineRunLogRepository logs,
-        Guid runId,
-        PipelineLogStream stream,
-        string output,
-        CancellationToken cancellationToken)
-    {
-        foreach (var line in output.Replace("\r\n", "\n").Split('\n'))
-        {
-            if (!string.IsNullOrWhiteSpace(line))
-            {
-                await logs.AppendAsync(
-                    runId,
-                    stream,
-                    line.Length > 60_000 ? line[..60_000] : line,
-                    cancellationToken);
-            }
         }
     }
 

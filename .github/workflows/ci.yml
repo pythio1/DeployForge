@@ -64,3 +64,18 @@ jobs:
         run: dotnet test tests/DeployForge.IntegrationTests/DeployForge.IntegrationTests.csproj --configuration Release --no-build
         env:
           ConnectionStrings__DefaultConnection: "Host=localhost;Port=5432;Database=deployforge_test;Username=deployforge;Password=dev_password"
+
+      - name: Verify live logs and Runner crash recovery
+        timeout-minutes: 8
+        env:
+          ConnectionStrings__DefaultConnection: "Host=localhost;Port=5432;Database=deployforge_restart;Username=deployforge;Password=dev_password"
+          RabbitMQ__UserName: deployforge
+          RabbitMQ__Password: dev_password
+          ASPNETCORE_URLS: http://127.0.0.1:5189
+        run: |
+          export DEPLOYFORGE_DATAPROTECTION_KEYS_PATH="$(mktemp -d)"
+          export Jwt__SigningKey="$(openssl rand -hex 32)"
+          docker pull mcr.microsoft.com/dotnet/sdk:10.0
+          dotnet tool install --global dotnet-ef --version 10.0.14
+          dotnet ef database update -c AppDbContext --configuration Release --no-build --project src/DeployForge.Infrastructure --startup-project src/DeployForge.Api
+          python3 tests/e2e/restart.py

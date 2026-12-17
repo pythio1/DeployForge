@@ -1,3 +1,8 @@
+using System.Buffers.Binary;
+using System.IO.Pipelines;
+using System.Text;
+using DeployForge.Infrastructure.Execution;
+using Docker.DotNet;
 
 using System.Net;
 using System.Net.Http.Json;
@@ -206,6 +211,120 @@ public sealed class PipelineRunsApiTests
         Assert.NotEqual(
             JsonValueKind.Null,
             json.RootElement.GetProperty("cancellationRequestedAt").ValueKind);
+    }
+
+    [Fact]
+    public async Task Logs_ShouldRoundTripLargeExternalMessages()
+    {
+        var projectId = await CreateProjectAsync();
+        var pipelineId = await CreatePipelineAsync(projectId);
+        var runId = await CreateRunAsync(projectId, pipelineId);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal("e", await db.Database.SqlQueryRaw<string>("""
+            SELECT attstorage::text AS "Value" FROM pg_attribute
+            WHERE attrelid = '"PipelineRunLogs"'::regclass AND attname = 'Message'
+            """).SingleAsync());
+        var payload = new string('я', 60_000);
+        await scope.ServiceProvider.GetRequiredService<IPipelineRunLogRepository>()
+            .AppendAsync(runId, PipelineLogStream.StandardOutput, payload);
+        var saved = await _client.GetFromJsonAsync<JsonElement[]>(
+            $"/api/projects/{projectId}/pipelines/{pipelineId}/runs/{runId}/logs");
+        Assert.Equal(payload, Assert.Single(saved!).GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task Logs_ShouldStreamBeforeExitAndResumeAfterDisconnect()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = timeout.Token;
+        var projectId = await CreateProjectAsync();
+        var pipelineId = await CreatePipelineAsync(projectId);
+        var runId = await CreateRunAsync(projectId, pipelineId);
+        var runsUrl = $"/api/projects/{projectId}/pipelines/{pipelineId}/runs";
+        var url = $"{runsUrl}/{runId}/logs";
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var runs = scope.ServiceProvider.GetRequiredService<IPipelineRunRepository>();
+        var logs = scope.ServiceProvider.GetRequiredService<IPipelineRunLogRepository>();
+        var run = await runs.TryAcquireLeaseAsync(
+            runId, Guid.NewGuid(), DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1), token);
+        Assert.NotNull(run);
+
+        var pipe = new Pipe();
+        using var source = new MultiplexedStream(pipe.Reader.AsStream(), true);
+        var reading = DockerLogReader.ReadAsync(source,
+            (stream, line, ct) => logs.AppendAsync(runId, stream, line, ct), token);
+
+        async Task WriteFrame(byte stream, byte[] payload)
+        {
+            var frame = new byte[8 + payload.Length];
+            frame[0] = stream;
+            BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(4), payload.Length);
+            payload.CopyTo(frame, 8);
+            await pipe.Writer.WriteAsync(frame, token);
+        }
+
+        var response = _client.GetAsync($"{url}/stream", HttpCompletionOption.ResponseHeadersRead, token);
+        var marker = $"\u001eDEPLOYFORGE_STEP_START:{Guid.NewGuid()}";
+        await WriteFrame(1, Encoding.UTF8.GetBytes(marker + "\n"));
+        var bytes = Encoding.UTF8.GetBytes("готово\r\n");
+        await WriteFrame(1, bytes[..1]);
+        await WriteFrame(2, "warning\n"u8.ToArray());
+        await WriteFrame(1, bytes[1..]);
+
+        using (var live = await response)
+        using (var reader = new StreamReader(await live.Content.ReadAsStreamAsync(token)))
+        {
+            foreach (var expected in new[] { "warning", "готово" })
+            {
+                Assert.StartsWith("id: ", await reader.ReadLineAsync(token));
+                Assert.Equal("event: log", await reader.ReadLineAsync(token));
+                var data = await reader.ReadLineAsync(token);
+                using var json = JsonDocument.Parse(data!["data: ".Length..]);
+                Assert.Equal(expected, json.RootElement.GetProperty("Message").GetString());
+                Assert.Equal("", await reader.ReadLineAsync(token));
+            }
+            Assert.False(reading.IsCompleted);
+        }
+
+        await WriteFrame(2, "tail"u8.ToArray());
+        await pipe.Writer.CompleteAsync();
+        Assert.Equal(marker, (await reading.WaitAsync(token)).TrimEnd());
+        run.Succeed();
+        await logs.AppendAsync(runId, PipelineLogStream.System, "finished", token);
+
+        var resumed = await _client.GetStringAsync($"{url}/stream?afterSequence=2", token);
+        Assert.Contains("id: 3\n", resumed);
+        Assert.Contains("tail", resumed);
+        Assert.Contains("finished", resumed);
+        Assert.Equal(2, resumed.Split("event: log").Length - 1);
+        Assert.DoesNotContain("warning", resumed);
+        var saved = await _client.GetFromJsonAsync<JsonElement[]>(url, token);
+        Assert.Equal(new[] { "warning", "готово", "tail", "finished" },
+            saved!.Select(row => row.GetProperty("message").GetString()));
+        Assert.Equal(new[] { "StandardError", "StandardOutput", "StandardError", "System" },
+            saved!.Select(row => row.GetProperty("stream").GetString()));
+        var history = await _client.GetFromJsonAsync<JsonElement[]>(runsUrl, token);
+        Assert.Equal("Succeeded", Assert.Single(history!).GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Logs_ShouldHideHistoryAndStreamFromOtherUsers()
+    {
+        var projectId = await CreateProjectAsync();
+        var pipelineId = await CreatePipelineAsync(projectId);
+        var runId = await CreateRunAsync(projectId, pipelineId);
+        var url = $"/api/projects/{projectId}/pipelines/{pipelineId}/runs/{runId}/logs";
+        using var other = _factory.CreateAuthenticatedClient();
+        using var anonymous = _factory.CreateClient();
+        foreach (var path in new[] { url, $"{url}/stream" })
+        {
+            using var denied = await other.GetAsync(path, HttpCompletionOption.ResponseHeadersRead);
+            using var unauthenticated = await anonymous.GetAsync(path, HttpCompletionOption.ResponseHeadersRead);
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, unauthenticated.StatusCode);
+        }
     }
 
     [Fact]

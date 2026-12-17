@@ -37,7 +37,7 @@ DeployForge — self-hosted backend CI/CD-платформы на .NET 10. По�
 
 ## Авторизация и совместимость
 
-- Все маршруты кроме `/api/auth/register` и `/api/auth/login` требуют Bearer JWT.
+- Для проектов нужен Bearer JWT с активной сессией. Регистрация, вход, обновление токенов, погашение кода сброса и health probes публичны. Webhook проверяет HMAC.
 - Список проектов фильтруется по `OwnerId`.
 - Доступ к чужому существующему проекту возвращает `403`, отсутствующий проект — `404`.
 - Пароль должен содержать не менее 12 символов.
@@ -62,7 +62,9 @@ DeployForge — self-hosted backend CI/CD-платформы на .NET 10. По�
 - incremental read через `?afterSequence=N`;
 - SSE через `/logs/stream`.
 
-Текущее ограничение: stdout/stderr Docker executor сохраняются после завершения execution-контейнера; system events и terminal status можно наблюдать через SSE.
+Runner читает stdout/stderr execution-контейнера с Docker Follow и сразу сохраняет непустые строки. Отдельные буферы собирают UTF-8 по кадрам. Строка без перевода строки поступает при следующем разделителе или закрытии потока. Лимит строки — 60 000 единиц UTF-16. Вывод clone-контейнера и маркеры шагов в логи не попадают.
+
+SSE опрашивает БД каждые 500 мс. Отключение клиента не отменяет запуск. Для продолжения передайте последний полученный id в `/logs/stream?afterSequence=N`. Итоговый статус и последняя запись Runner сохраняются одной транзакцией.
 
 ## Секреты и Docker
 
@@ -107,9 +109,9 @@ Swagger включён в Development.
 
 Подтверждено локально на реальном PostgreSQL:
 
-- Release build: 0 warnings, 0 errors;
-- Unit tests: 53/53;
-- Integration tests: 32/32.
+- Release build: 0 ошибок, 0 предупреждений;
+- Unit tests: 56/56;
+- Integration tests: 38/38.
 
 Integration suite применяет настоящие EF migrations, подменяет RabbitMQ publisher тестовой реализацией и отключает параллельность классов, потому что они используют общую БД и background outbox dispatcher.
 
@@ -126,15 +128,13 @@ GitHub Actions поднимает PostgreSQL и RabbitMQ, выполняет res
 
 Runner дополнительно принимает `Docker__Endpoint` и секцию `DockerExecutor` (`Image`, `MemoryLimitBytes`, `NanoCpus`, `TimeoutSeconds`).
 
-## Следующие приоритеты
+## Эксплуатация и обновление
 
-Authentication/ownership, logs/cancellation, runner reliability/outbox и GitHub webhook triggers реализованы. Следующая разумная последовательность:
+Миграция Sessions создаёт хранилище хешей одноразовых кодов и refresh-токенов, включает PostgreSQL TOAST EXTERNAL для новых больших сообщений. После обновления потребуется повторный вход. Refresh меняет пару токенов, logout отзывает сессию, сброс пароля отзывает все сессии пользователя. Лимит — 30 запросов авторизации в минуту на IP и экземпляр API.
 
-1. Перейти к настоящему streaming stdout/stderr во время работы контейнера и хранению больших логов вне основной таблицы.
-2. Добавить refresh tokens, logout/revocation, password reset и rate limiting auth endpoints.
-3. Вынести production secrets/Data Protection keys в внешний secret store и описать ротацию.
-4. Добавить end-to-end тест с RabbitMQ и Docker executor, включая аварийный restart Runner.
-5. Добавить OpenTelemetry metrics/traces, health checks и административное наблюдение за outbox/DLQ/stale runs.
+Параметр OperatorId задаёт администратора для выдачи кодов сброса и GET /api/admin/status (outbox, DLQ, просроченные lease). API предоставляет /health/live и /health/ready. API и Runner экспортируют метрики и трассировки через OTEL_EXPORTER_OTLP_ENDPOINT. Инструкции по подключению внешнего хранилища через DEPLOYFORGE_SECRETS_PATH, сертификатам и ротации приведены в README.
+
+В CI добавлен tests/e2e/restart.py с отдельной БД, RabbitMQ и Docker. Проверяется повторная доставка после принудительной остановки Runner. Этот сценарий требует отдельного запуска на хосте с Docker.
 
 ## Правила безопасности
 

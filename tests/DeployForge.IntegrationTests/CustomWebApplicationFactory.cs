@@ -81,6 +81,7 @@ public sealed class CustomWebApplicationFactory
     public HttpClient CreateAuthenticatedClient()
     {
         var client = CreateClient();
+        var session = Guid.NewGuid();
         var user = new User(
             $"integration-{Guid.NewGuid():N}@deployforge.test",
             "integration-test-password-hash");
@@ -91,6 +92,9 @@ public sealed class CustomWebApplicationFactory
                 .GetRequiredService<AppDbContext>();
             dbContext.Users.Add(user);
             dbContext.SaveChanges();
+            dbContext.Database.ExecuteSql($"""
+                INSERT INTO auth_tokens VALUES ({session}, {user.Id}, {session.ToString()}, false, now()+interval '1 hour')
+                """);
         }
 
         var token = new JwtSecurityToken(
@@ -98,6 +102,7 @@ public sealed class CustomWebApplicationFactory
             audience: "DeployForge.Tests.Api",
             claims:
             [
+                new Claim("session_id", session.ToString()),
                 new Claim(
                     ClaimTypes.NameIdentifier,
                     user.Id.ToString())

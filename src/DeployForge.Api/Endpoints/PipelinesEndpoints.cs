@@ -356,13 +356,18 @@ public static class PipelinesEndpoints
 
                 httpContext.Response.ContentType = "text/event-stream";
                 httpContext.Response.Headers.CacheControl = "no-cache";
+                const int batchSize = 500;
                 var sequence = afterSequence ?? 0;
 
                 while (!cancellationToken.IsCancellationRequested)
                 {
+                    // Observe completion before reading the final batch so a concurrent
+                    // last append cannot be skipped between the two queries.
+                    var run = await runs.GetByIdAsync(runId, cancellationToken);
                     var batch = await logs.GetAfterAsync(
                         runId,
                         sequence,
+                        batchSize,
                         cancellationToken: cancellationToken);
 
                     foreach (var log in batch)
@@ -381,12 +386,12 @@ public static class PipelinesEndpoints
                     }
 
                     await httpContext.Response.Body.FlushAsync(cancellationToken);
-                    var run = await runs.GetByIdAsync(runId, cancellationToken);
 
-                    if (run is null || (run.IsTerminal && batch.Count == 0))
+                    if (run is null || (run.IsTerminal && batch.Count < batchSize))
                         break;
 
-                    await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
+                    if (batch.Count < batchSize)
+                        await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
                 }
             });
         return app;

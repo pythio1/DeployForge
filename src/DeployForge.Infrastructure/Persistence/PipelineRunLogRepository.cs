@@ -21,10 +21,17 @@ public sealed class PipelineRunLogRepository(AppDbContext dbContext)
             .Where(log => log.PipelineRunId == runId)
             .MaxAsync(log => (long?)log.Sequence, cancellationToken) ?? 0) + 1;
 
-        await dbContext.PipelineRunLogs.AddAsync(
-            new PipelineRunLog(runId, sequence, stream, message),
-            cancellationToken);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        var entry = dbContext.PipelineRunLogs.Add(
+            new PipelineRunLog(runId, sequence, stream, message));
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        finally
+        {
+            // Avoid retaining the whole log or retrying a cancelled insert on the next save.
+            entry.State = EntityState.Detached;
+        }
     }
 
     public async Task<IReadOnlyList<PipelineRunLog>> GetAfterAsync(

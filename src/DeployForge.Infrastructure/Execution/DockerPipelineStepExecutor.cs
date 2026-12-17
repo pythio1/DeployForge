@@ -1,3 +1,4 @@
+using DeployForge.Domain.Enums;
 using DeployForge.Application.PipelineRuns;
 using DeployForge.Domain.Entities;
 using Docker.DotNet;
@@ -27,6 +28,7 @@ public sealed class DockerPipelineStepExecutor : IPipelineStepExecutor
         string repositoryUrl,
         string? repositorySecret,
         IReadOnlyList<PipelineStep> steps,
+        Func<PipelineLogStream, string, CancellationToken, Task> appendLog,
         CancellationToken cancellationToken = default)
     {
         if (steps.Count == 0)
@@ -71,7 +73,7 @@ public sealed class DockerPipelineStepExecutor : IPipelineStepExecutor
                     repositorySecret,
                     volumeName),
                 "repository clone",
-                throwOnFailure: true,
+                appendLog: null,
                 timeoutCts.Token);
             cloneContainerId = cloneResult.ContainerId;
 
@@ -83,19 +85,16 @@ public sealed class DockerPipelineStepExecutor : IPipelineStepExecutor
             var executionResult = await CreateAndRunContainerAsync(
                 CreateExecutionContainerParameters(steps, volumeName),
                 "pipeline execution",
-                throwOnFailure: false,
+                appendLog,
                 timeoutCts.Token);
             executionContainerId = executionResult.ContainerId;
 
             var parsed = DockerExecutionScriptBuilder.ParseExecutionOutput(
-                executionResult.StandardOutput,
+                executionResult.Markers,
                 steps,
                 executionResult.ExitCode);
 
-            return new PipelineExecutionResult(
-                parsed.Steps,
-                parsed.StandardOutput,
-                executionResult.StandardError);
+            return new PipelineExecutionResult(parsed.Steps);
         }
         catch (OperationCanceledException)
             when (!cancellationToken.IsCancellationRequested)
@@ -202,7 +201,7 @@ public sealed class DockerPipelineStepExecutor : IPipelineStepExecutor
     private async Task<ContainerExecutionResult> CreateAndRunContainerAsync(
         CreateContainerParameters parameters,
         string stage,
-        bool throwOnFailure,
+        Func<PipelineLogStream, string, CancellationToken, Task>? appendLog,
         CancellationToken cancellationToken)
     {
         _logger.LogInformation(
@@ -229,40 +228,30 @@ public sealed class DockerPipelineStepExecutor : IPipelineStepExecutor
                     $"Failed to start {stage} container {containerId}.");
             }
 
+            var markers = string.Empty;
+            if (appendLog is not null)
+            {
+                using var logStream =
+                    await _dockerClient.Containers.GetContainerLogsAsync(
+                        containerId,
+                        false,
+                        new ContainerLogsParameters
+                        {
+                            ShowStdout = true,
+                            ShowStderr = true,
+                            Follow = true,
+                            Timestamps = false,
+                            Tail = "all"
+                        },
+                        cancellationToken);
+                markers = await DockerLogReader.ReadAsync(logStream, appendLog, cancellationToken);
+            }
+
             var result = await _dockerClient.Containers.WaitContainerAsync(
                 containerId,
                 cancellationToken);
 
-            using var logStream =
-                await _dockerClient.Containers.GetContainerLogsAsync(
-                    containerId,
-                    false,
-                    new ContainerLogsParameters
-                    {
-                        ShowStdout = true,
-                        ShowStderr = true,
-                        Follow = false,
-                        Timestamps = false,
-                        Tail = "all"
-                    },
-                    cancellationToken);
-
-            var (stdout, stderr) =
-                await logStream.ReadOutputToEndAsync(cancellationToken);
-
-            if (!string.IsNullOrWhiteSpace(stdout))
-                _logger.LogInformation(
-                    "{Stage} stdout:\n{Output}",
-                    stage,
-                    stdout);
-
-            if (!string.IsNullOrWhiteSpace(stderr))
-                _logger.LogWarning(
-                    "{Stage} stderr:\n{Output}",
-                    stage,
-                    stderr);
-
-            if (throwOnFailure && result.StatusCode != 0)
+            if (appendLog is null && result.StatusCode != 0)
             {
                 throw new InvalidOperationException(
                     $"{stage} failed with exit code {result.StatusCode}.");
@@ -271,8 +260,7 @@ public sealed class DockerPipelineStepExecutor : IPipelineStepExecutor
             return new ContainerExecutionResult(
                 containerId,
                 result.StatusCode,
-                stdout,
-                stderr);
+                markers);
         }
         catch
         {
@@ -284,8 +272,7 @@ public sealed class DockerPipelineStepExecutor : IPipelineStepExecutor
     private sealed record ContainerExecutionResult(
         string ContainerId,
         long ExitCode,
-        string StandardOutput,
-        string StandardError);
+        string Markers);
 
     private async Task RemoveContainerAsync(
         string containerId,

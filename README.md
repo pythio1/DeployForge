@@ -137,9 +137,25 @@ curl http://localhost:5148/api/projects \
 
 Passwords must contain at least 12 characters. A user can only list and access their own projects. A missing project returns `404`; an existing project owned by another user returns `403`.
 
+## Sessions and recovery
+
+Apply the Sessions migration before upgrading. Existing JWTs without a session ID require a new login. Login and registration return a 30-day opaque refreshToken alongside the access token. Store both securely. POST JSON `{"refreshToken":"..."}` to `/api/auth/refresh` once per renewal. Replace both tokens atomically on the client. Rotation and authenticated POST `/api/auth/logout` invalidate the old session for subsequent requests. Already open streams continue until disconnected. Each API instance allows 30 auth requests per remote IP per minute. Behind a proxy, configure trusted client IP handling or clients share its quota.
+
+Set `OperatorId` to a trusted existing user UUID. After verifying the account owner's identity, the operator can POST `/api/auth/reset/{userId}` with their bearer token and deliver the returned code privately. POST `{"code":"...","password":"..."}` to `/api/auth/reset` within 15 minutes. Success revokes all sessions and codes for that user. Only token digests persist. No email is sent.
+
+## Operations
+
+Mount a read-only directory from a secret manager at `DEPLOYFORGE_SECRETS_PATH` on each host. Each filename is a configuration key such as `ConnectionStrings__DefaultConnection`, `RabbitMQ__Password` or API-only `Jwt__SigningKey`. Files override environment defaults. Set `KeyCertificate` to the absolute path of a restricted combined certificate/private-key PEM outside that directory. Both services encrypt new Data Protection keys in the shared writable key ring. Existing plaintext XML files need separate protection. Back up the ring before migration.
+
+For rotation provision the new certificate for decryption on both services via `PreviousKeyCertificate`, restart, then switch `KeyCertificate` to the new PEM and keep the old PEM as `PreviousKeyCertificate`. Restart both services. Retain historical keys until all protected credentials and webhook secrets have been reissued and backups retired. For JWT rotation replace the signing key on all API replicas together and restart. Old JWTs become invalid. Revoke sessions separately if compromised. Rotate database and broker credentials by provisioning replacements before restarting clients and retiring the old credentials.
+
+`GET /health/live` checks API liveness. `GET /health/ready` checks database and broker connectivity. Operator-only `GET /api/admin/status` returns pending outbox count, stale running leases and ready dead-letter count (null when unavailable). Set `OTEL_EXPORTER_OTLP_ENDPOINT` on both processes to export HTTP telemetry, pipeline.consume spans and deployforge.deliveries metrics to a trusted collector.
+
+PostgreSQL stores large new log values out of line via EXTERNAL TOAST. Existing rows are unchanged. The restart test in `tests/e2e/restart.py` requires disposable CI services and Docker. It kills the worker during execution and checks lease recovery, log history and SSE. A crash can leave an orphan container and volume on the disposable host.
+
 ## API overview
 
-Except for registration, login, and the GitHub callback route, every route requires `Authorization: Bearer <token>`.
+Except for registration, login, refresh, reset redemption, health probes and the GitHub callback route, every route requires `Authorization: Bearer <token>`.
 
 | Method | Route | Purpose |
 |---|---|---|
@@ -246,7 +262,7 @@ dotnet test tests/DeployForge.IntegrationTests/DeployForge.IntegrationTests.cspr
 
 Integration tests expect PostgreSQL at `localhost:5432`, database `deployforge_test`, user `deployforge`, password `dev_password`. Override it with `DEPLOYFORGE_TEST_CONNECTION_STRING` when needed.
 
-The current suite contains 53 unit tests and 32 integration tests. GitHub Actions runs the same Release build and both suites for pushes and pull requests targeting `main`.
+The current suite contains 56 unit tests and 38 integration tests. GitHub Actions runs the same Release build and both suites for pushes and pull requests targeting `main`.
 
 ## Upgrade notes
 
@@ -257,9 +273,9 @@ The Runner now uses `pipeline-runs.v2`; the previous `pipeline-runs` queue is no
 ## Current limitations
 
 - Only GitHub repository credentials and push webhook triggers are supported; there is no branch filter or additional webhook provider yet.
-- There is no web UI, organization/team model, password reset, or refresh token yet.
-- Standard output is persisted after the execution container completes; system and terminal-state events are available while following SSE.
+- There is no web UI, or organization/team model yet.
+- The Runner persists nonblank stdout and stderr lines during execution. SSE polls every 500 ms. Reconnect with `/logs/stream?afterSequence=N` using the last received event ID. Disconnecting does not stop the run. Output without a newline appears at the next line break or end of stream. Each line is limited to 60,000 UTF-16 code units.
 - Runner hosts require access to a trusted Docker daemon.
-- Data Protection keys and JWT signing keys still require an external production secret-management and rotation policy.
+- Operators must provision the external secret mount and share the protected key ring between API and Runner.
 
 See [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md) for implementation details and the next development milestones.

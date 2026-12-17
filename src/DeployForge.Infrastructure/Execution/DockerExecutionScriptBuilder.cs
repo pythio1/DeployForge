@@ -39,7 +39,7 @@ internal static class DockerExecutionScriptBuilder
             $"/bin/sh -c {Quote(step.Command)}\n" +
             "deployforge_exit=$?\n" +
             "set -e\n" +
-            $"printf '\\036DEPLOYFORGE_STEP_END:{step.Id}:%s\\n' \"$deployforge_exit\"\n" +
+            $"printf '\\n\\036DEPLOYFORGE_STEP_END:{step.Id}:%s\\n' \"$deployforge_exit\"\n" +
             "if [ \"$deployforge_exit\" -ne 0 ]; then exit \"$deployforge_exit\"; fi");
 
         return "set -eu\ncd /workspace\n" + string.Join("\n", commands);

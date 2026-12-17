@@ -1,3 +1,6 @@
+using Microsoft.AspNetCore.RateLimiting;
+using System.Security.Claims;
+using System.Threading.RateLimiting;
 using DeployForge.Infrastructure.Security;
 using System.Text;
 using DeployForge.Api.Security;
@@ -15,6 +18,7 @@ using RabbitMQ.Client;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 var builder = WebApplication.CreateBuilder(args);
+builder.ConfigureRuntime();
 var keysDirectory = builder.Configuration[
     "DEPLOYFORGE_DATAPROTECTION_KEYS_PATH"]
     ?? throw new InvalidOperationException(
@@ -35,6 +39,18 @@ builder.Services.Configure<JwtOptions>(
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
     {
+        options.Events = new JwtBearerEvents
+        {
+            OnTokenValidated = async context =>
+            {
+                var user = context.Principal!;
+                if (!Guid.TryParse(user.FindFirstValue("session_id"), out var id) ||
+                    !Guid.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var owner) ||
+                    !await context.HttpContext.RequestServices.GetRequiredService<SessionStore>()
+                        .Active(id, owner, context.HttpContext.RequestAborted))
+                    context.Fail("Inactive session");
+            }
+        };
         options.TokenValidationParameters = new TokenValidationParameters
         {
             ValidateIssuer = true,
@@ -48,7 +64,19 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ClockSkew = TimeSpan.FromSeconds(30)
         };
     });
-builder.Services.AddAuthorization();
+builder.Services.AddScoped<SessionStore>();
+builder.Services.AddAuthorization(options => options.AddPolicy("operator", policy =>
+    policy.RequireAuthenticatedUser().RequireAssertion(context =>
+        Guid.TryParse(builder.Configuration["OperatorId"], out var id) &&
+        context.User.FindFirstValue(ClaimTypes.NameIdentifier) == id.ToString())));
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = 429;
+    options.AddConcurrencyLimiter("probe", limiter => limiter.PermitLimit = 4);
+    options.AddPolicy("auth", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "local",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1) }));
+});
 var connectionString = builder.Configuration
     .GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException(
@@ -113,9 +141,11 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 
+app.MapOperations();
 app.MapAuthEndpoints();
 app.MapProjectsEndpoints();
 app.MapPipelinesEndpoints();

@@ -1,3 +1,4 @@
+using DeployForge.Domain.Enums;
 using DeployForge.Domain.Entities;
 
 namespace DeployForge.Application.PipelineRuns;
@@ -8,5 +9,6 @@ public interface IPipelineStepExecutor
         string repositoryUrl,
         string? repositorySecret,
         IReadOnlyList<PipelineStep> steps,
+        Func<PipelineLogStream, string, CancellationToken, Task> appendLog,
         CancellationToken cancellationToken = default);
 }

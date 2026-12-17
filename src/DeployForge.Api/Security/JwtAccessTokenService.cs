@@ -27,6 +27,7 @@ public sealed class JwtAccessTokenService(IOptions<JwtOptions> options)
             audience: _options.Audience,
             claims:
             [
+                new Claim("session_id", Guid.NewGuid().ToString()),
                 new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
                 new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
                 new Claim(JwtRegisteredClaimNames.Email, user.Email)
